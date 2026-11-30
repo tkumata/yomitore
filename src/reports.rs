@@ -326,7 +326,7 @@ fn create_bar_chart_without_badges(weekly_stats: &[WeeklyStats], width: usize) -
             let bars = calculate_bar_height(count, max_value, max_bar_width);
             lines.push(Line::from(vec![
                 Span::raw(format!("{prefix}{label} {count} ")),
-                Span::styled("█".repeat(bars), Style::default().fg(color)),
+                Span::styled(HEATMAP_CELL.repeat(bars), Style::default().fg(color)),
             ]));
         }
     }
@@ -373,6 +373,43 @@ fn calculate_bar_height(value: usize, max_value: usize, max_len: usize) -> usize
 mod tests {
     use super::*;
     use ratatui::{backend::TestBackend, buffer::Cell};
+
+    #[test]
+    fn weekly_chart_uses_colored_squares_for_nonzero_counts() {
+        let weeks = [
+            WeeklyStats {
+                week_number: 1,
+                counts: DailyStats {
+                    correct: 3,
+                    incorrect: 2,
+                    review: 1,
+                },
+            },
+            WeeklyStats {
+                week_number: 2,
+                counts: DailyStats::default(),
+            },
+        ];
+        let chart = create_bar_chart_without_badges(&weeks, 22);
+        let bars: Vec<_> = chart
+            .lines
+            .iter()
+            .filter_map(|line| line.spans.get(1))
+            .map(|span| (span.content.as_ref(), span.style.fg))
+            .collect();
+
+        assert_eq!(
+            bars,
+            [
+                ("■■■", Some(Color::Green)),
+                ("■■", Some(Color::Red)),
+                ("■", Some(Color::Yellow)),
+                ("", Some(Color::Green)),
+                ("", Some(Color::Red)),
+                ("", Some(Color::Yellow)),
+            ]
+        );
+    }
 
     fn date(year: i16, month: i8, day: i8) -> Result<Date, String> {
         Date::new(year, month, day).map_err(|error| error.to_string())
