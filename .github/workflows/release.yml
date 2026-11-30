@@ -118,3 +118,35 @@ jobs:
           fi
           gh release upload "$VERSION" "$linux" "$macos" --clobber
           gh release edit "$VERSION" --target "$GITHUB_SHA" --draft=false
+
+  prune-releases:
+    needs: [check-version, publish]
+    if: >-
+      !cancelled() && needs.check-version.result == 'success' &&
+      (needs.check-version.outputs.published == 'true' || needs.publish.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-prune
+      cancel-in-progress: false
+    steps:
+      - name: Keep the 10 newest published releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          release_ids=$(gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100' |
+            jq -r '
+              [.[][] | select(.draft == false)] |
+              if all(.[]; (.id | type) == "number" and (.published_at | type) == "string") then .
+              else error("Invalid published release metadata") end |
+              unique_by(.id) | sort_by(.published_at, .id) | reverse | .[10:][].id')
+          if [[ -z "$release_ids" ]]; then
+            exit 0
+          fi
+
+          while IFS= read -r release_id; do
+            gh api --method DELETE "repos/{owner}/{repo}/releases/$release_id"
+          done <<< "$release_ids"
