@@ -1,5 +1,5 @@
 use crate::{
-    models::{EvaluationScores, MigrationResult},
+    models::{MigrationResult, TrainingResult},
     stats::TrainingStats,
 };
 use jiff::Timestamp;
@@ -17,23 +17,24 @@ fn stats_path() -> io::Result<PathBuf> {
 }
 
 pub fn load() -> io::Result<TrainingStats> {
-    load_at(&stats_path()?)
+    load_at(&stats_path()?, Timestamp::now())
 }
 
-fn load_at(path: &Path) -> io::Result<TrainingStats> {
-    match load_from(path) {
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => migrate_at(path),
-        result => result,
-    }
-}
-
-fn load_from(path: &Path) -> io::Result<TrainingStats> {
-    let mut stats = match read_history(path)? {
-        Some(contents) => parse_history(&contents)?,
-        None => TrainingStats::default(),
+fn load_at(path: &Path, now: Timestamp) -> io::Result<TrainingStats> {
+    let mut stats = match read_current(path) {
+        Ok(stats) if stats.badges_expired(now) => update_at_startup(path, now)?,
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => update_at_startup(path, now)?,
+        result => result?,
     };
-    stats.restore_derived_state(Timestamp::now());
+    stats.restore_derived_state(now);
     Ok(stats)
+}
+
+fn read_current(path: &Path) -> io::Result<TrainingStats> {
+    match read_history(path)? {
+        Some(contents) => parse_history(&contents),
+        None => Ok(TrainingStats::default()),
+    }
 }
 
 fn read_history(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -51,7 +52,7 @@ fn parse_history<T: serde::de::DeserializeOwned>(contents: &[u8]) -> io::Result<
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn migrate_at(path: &Path) -> io::Result<TrainingStats> {
+fn update_at_startup(path: &Path, now: Timestamp) -> io::Result<TrainingStats> {
     let target = path.canonicalize()?;
     let _lock = lock_history(&target)?;
     let contents = fs::read(&target)?;
@@ -61,6 +62,7 @@ fn migrate_at(path: &Path) -> io::Result<TrainingStats> {
         current_streak,
         buddy,
         last_training_date,
+        badges_reset_at,
     } = parse_history::<TrainingStats<MigrationResult>>(&contents)?;
     let needs_migration = results
         .iter()
@@ -74,13 +76,19 @@ fn migrate_at(path: &Path) -> io::Result<TrainingStats> {
         current_streak,
         buddy,
         last_training_date,
+        badges_reset_at,
     };
-    if needs_migration {
+    let reset = stats.badges_expired(now);
+    if reset {
+        stats.reset_badges(now);
+    }
+    if needs_migration || reset {
         let updated = serde_json::to_vec_pretty(&stats)?;
-        backup_history(&target.with_added_extension("pre-v3"), &contents)?;
+        if needs_migration {
+            backup_history(&target.with_added_extension("pre-v3"), &contents)?;
+        }
         write_history(&target, &updated, WriteMode::Replace)?;
     }
-    stats.restore_derived_state(Timestamp::now());
     Ok(stats)
 }
 
@@ -101,11 +109,11 @@ fn backup_history(path: &Path, contents: &[u8]) -> io::Result<()> {
     }
 }
 
-pub fn record(evaluation: &EvaluationScores) -> io::Result<TrainingStats> {
-    record_at(&stats_path()?, evaluation)
+pub fn record(result: &TrainingResult) -> io::Result<TrainingStats> {
+    record_at(&stats_path()?, result)
 }
 
-fn record_at(path: &Path, evaluation: &EvaluationScores) -> io::Result<TrainingStats> {
+fn record_at(path: &Path, result: &TrainingResult) -> io::Result<TrainingStats> {
     let target = match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_symlink() => Some(path.canonicalize()?),
         Ok(_) => None,
@@ -119,8 +127,10 @@ fn record_at(path: &Path, evaluation: &EvaluationScores) -> io::Result<TrainingS
     fs::create_dir_all(parent)?;
     let _lock = lock_history(path)?;
 
-    let mut stats = load_from(path)?;
-    stats.add_evaluation(evaluation.clone());
+    let mut stats = read_current(path)?;
+    let now = Timestamp::now();
+    stats.restore_derived_state(now);
+    stats.add_result(result.clone(), now);
     write_history(
         path,
         &serde_json::to_vec_pretty(&stats)?,
@@ -183,6 +193,7 @@ fn write_history(path: &Path, contents: &[u8], mode: WriteMode) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{EvaluationScores, RecordedOutcome};
 
     fn temp_dir() -> io::Result<DropGuard<PathBuf, impl FnOnce(PathBuf)>> {
         let path = std::env::temp_dir().join(format!("yomitore-stats-{}", rand::random::<u64>()));
@@ -206,6 +217,129 @@ mod tests {
             judgment: Judgment::Excellent,
             improvements: ["改善1".into(), "改善2".into(), "改善3".into()],
         }
+    }
+
+    fn evaluated_at(timestamp: Timestamp) -> TrainingResult {
+        TrainingResult::new(
+            timestamp,
+            RecordedOutcome::Evaluated {
+                evaluation: scores(),
+            },
+        )
+    }
+
+    fn load_now(path: &Path) -> io::Result<TrainingStats> {
+        load_at(path, Timestamp::now())
+    }
+
+    fn record_score(path: &Path) -> io::Result<TrainingStats> {
+        record_at(path, &evaluated_at(Timestamp::now()))
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn resets_badges_at_168_hours_and_earns_them_again_after_restart()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::evaluation::Outcome;
+        use crate::models::{BadgeType, MigratedOutcome, MigratedRecord};
+        use jiff::SignedDuration;
+
+        let dir = temp_dir()?;
+        let path = dir.join("stats.json");
+        let last: Timestamp = "2026-03-04T11:00:00-05:00".parse()?;
+        let reset_at: Timestamp = "2026-03-11T12:00:00-04:00".parse()?;
+        let before = reset_at - SignedDuration::from_nanos(1);
+        let after = reset_at + SignedDuration::from_nanos(1);
+        let earlier = last - SignedDuration::from_hours(1);
+        for (outcome, startup) in [(Outcome::Fail, reset_at), (Outcome::Review, after)] {
+            let mut original = TrainingStats::default();
+            for _ in 0..5 {
+                original.add_result(evaluated_at(earlier), earlier);
+            }
+            original.results.insert(
+                0,
+                TrainingResult::new(
+                    last,
+                    RecordedOutcome::Migrated(MigratedRecord {
+                        outcome: MigratedOutcome::Outcome(outcome),
+                    }),
+                ),
+            );
+            original.last_training_date = Some(reset_at);
+            let contents = serde_json::to_vec(&original)?;
+            fs::write(&path, &contents)?;
+
+            assert_eq!(load_at(&path, before)?.badges.len(), 2);
+            assert_eq!(fs::read(&path)?, contents);
+            let reset = load_at(&path, startup)?;
+            assert!(reset.badges.is_empty());
+            assert_eq!(reset.current_streak, 0);
+            assert_eq!(reset.badges_reset_at, Some(startup));
+            let persisted = fs::read(&path)?;
+            let restart = load_at(&path, startup + SignedDuration::from_hours(1))?;
+            assert!(restart.badges.is_empty());
+            assert_eq!(fs::read(&path)?, persisted);
+            assert_eq!(
+                serde_json::to_value(&restart.results)?,
+                serde_json::to_value(&original.results)?
+            );
+
+            let delayed = record_at(&path, &evaluated_at(earlier))?;
+            assert_eq!(delayed.current_streak, 0);
+            let new_evaluation = evaluated_at(startup + SignedDuration::from_hours(1));
+            for streak in 1..5 {
+                let saved = record_at(&path, &new_evaluation)?;
+                assert_eq!(saved.current_streak, streak);
+                assert!(saved.badges.is_empty());
+            }
+            record_at(&path, &new_evaluation)?;
+            let earned = load_at(&path, new_evaluation.timestamp)?;
+            assert_eq!(earned.current_streak, 5);
+            let badge_types: Vec<_> = earned
+                .badges
+                .iter()
+                .map(|badge| &badge.badge_type)
+                .collect();
+            assert_eq!(
+                badge_types,
+                [
+                    &BadgeType::ConsecutiveStreak(5),
+                    &BadgeType::CumulativeMilestone(5),
+                ]
+            );
+            assert_eq!(earned.results.len(), 12);
+            let next_reset = new_evaluation.timestamp + SignedDuration::from_hours(168);
+            assert!(load_at(&path, next_reset)?.badges.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn failed_reset_preserves_history_for_the_next_startup() -> io::Result<()> {
+        let dir = temp_dir()?;
+        let path = dir.join("stats.json");
+        let now = Timestamp::now();
+        let mut stats = TrainingStats::default();
+        let expired = now - jiff::SignedDuration::from_hours(168);
+        stats.add_result(evaluated_at(expired), expired);
+        let original = serde_json::to_vec(&stats)?;
+        fs::write(&path, &original)?;
+        let lock = path.with_added_extension("lock");
+        fs::create_dir(&lock)?;
+
+        assert!(load_at(&path, now).is_err());
+        assert_eq!(fs::read(&path)?, original);
+
+        fs::remove_dir(lock)?;
+        assert_eq!(load_at(&path, now)?.badges_reset_at, Some(now));
+        Ok(())
     }
 
     fn mixed_history(now: Timestamp) -> io::Result<Vec<u8>> {
@@ -260,9 +394,9 @@ mod tests {
         let original = mixed_history(now)?;
         fs::write(&path, &original)?;
 
-        assert!(record_at(&path, &scores()).is_err());
+        assert!(record_score(&path).is_err());
         assert_eq!(fs::read(&path)?, original);
-        let migrated = load_at(&path)?;
+        let migrated = load_now(&path)?;
         assert_eq!(fs::read(&backup)?, original);
 
         let updated = fs::read(&path)?;
@@ -314,11 +448,11 @@ mod tests {
                 Outcome::Pass
             ]
         );
-        assert_eq!(load_at(&path)?.results.len(), 5);
+        assert_eq!(load_now(&path)?.results.len(), 5);
         assert_eq!(fs::read(&path)?, updated);
 
-        record_at(&path, &scores())?;
-        let loaded = load_from(&path)?;
+        record_score(&path)?;
+        let loaded = load_now(&path)?;
         assert_eq!(loaded.results.len(), 6);
         assert_eq!(loaded.current_streak, 3);
         assert_eq!(loaded.buddy.exp, 2);
@@ -361,22 +495,22 @@ mod tests {
         let path = dir.join("stats.json");
         let backup = path.with_added_extension("pre-v3");
         let original = br#"{"results":[{"timestamp":"2026-11-30T00:00:00Z","passed":true}]}"#;
-        assert!(load_at(&path)?.results.is_empty());
+        assert!(load_now(&path)?.results.is_empty());
         assert_eq!(fs::read_dir(&*dir)?.count(), 0);
 
         fs::write(&path, original)?;
         fs::create_dir(&backup)?;
-        assert!(load_at(&path).is_err());
+        assert!(load_now(&path).is_err());
         assert_eq!(fs::read(&path)?, original);
         fs::remove_dir(&backup)?;
         fs::write(&backup, b"different backup")?;
-        assert!(load_at(&path).is_err());
+        assert!(load_now(&path).is_err());
         assert_eq!(fs::read(&path)?, original);
         assert_eq!(fs::read(&backup)?, b"different backup");
 
         fs::write(&backup, original)?;
-        assert_eq!(load_at(&path)?.results.len(), 1);
-        assert_eq!(load_from(&path)?.results.len(), 1);
+        assert_eq!(load_now(&path)?.results.len(), 1);
+        assert_eq!(load_now(&path)?.results.len(), 1);
         assert_eq!(fs::read(backup)?, original);
         Ok(())
     }
@@ -418,7 +552,7 @@ mod tests {
         }]});
         let original = serde_json::to_vec(&history)?;
         fs::write(&path, &original)?;
-        assert_eq!(load_at(&path)?.results.len(), 1);
+        assert_eq!(load_now(&path)?.results.len(), 1);
         assert_eq!(fs::read(&path)?, original);
 
         let record = history
@@ -431,7 +565,9 @@ mod tests {
         let invalid = serde_json::to_vec(&history)?;
         fs::write(&path, &invalid)?;
 
-        assert!(matches!(load_at(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData));
+        assert!(
+            matches!(load_now(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
         assert_eq!(fs::read(&path)?, invalid);
         assert!(!path.with_added_extension("pre-v3").exists());
         Ok(())
@@ -447,7 +583,7 @@ mod tests {
 
         let dir = temp_dir()?;
         let path = dir.join("stats.json");
-        record_at(&path, &scores())?;
+        record_score(&path)?;
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
         for (field, invalid) in [
             ("/results/0/evaluation_version", json!("v4")),
@@ -463,10 +599,10 @@ mod tests {
             let contents = serde_json::to_vec(&malformed)?;
             fs::write(&path, &contents)?;
             assert!(
-                matches!(record_at(&path, &scores()), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+                matches!(record_score(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData)
             );
             assert!(
-                matches!(load_at(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+                matches!(load_now(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData)
             );
             assert_eq!(fs::read(&path)?, contents);
             assert!(!path.with_added_extension("pre-v3").exists());
@@ -484,9 +620,11 @@ mod tests {
         let path = dir.join("stats.json");
         fs::write(&path, b"{")?;
 
-        assert!(matches!(load_at(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData));
         assert!(
-            matches!(record_at(&path, &scores()), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+            matches!(load_now(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData)
+        );
+        assert!(
+            matches!(record_score(&path), Err(error) if error.kind() == io::ErrorKind::InvalidData)
         );
         assert_eq!(fs::read(&path)?, b"{");
         Ok(())
@@ -499,7 +637,7 @@ mod tests {
         let path = dir.join("stats.json");
         std::os::unix::fs::symlink(dir.join("missing.json"), &path)?;
 
-        match load_at(&path) {
+        match load_now(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
             Ok(_) => Err(io::Error::other(
@@ -513,22 +651,25 @@ mod tests {
         clippy::panic_in_result_fn,
         reason = "Test assertions report the failed invariant"
     )]
-    fn concurrent_startups_migrate_once_and_keep_both_new_results() -> io::Result<()> {
+    fn concurrent_startups_migrate_and_reset_once_and_keep_both_new_results() -> io::Result<()> {
         let dir = temp_dir()?;
         let path = dir.join("stats.json");
         let now = Timestamp::now();
+        let expired = now - jiff::SignedDuration::from_hours(168);
         fs::write(
             &path,
             serde_json::to_vec(&serde_json::json!({
-                "results": [{"timestamp": now, "passed": true}]
+                "results": [{"timestamp": expired, "passed": true}],
+                "badges": [{"badge_type": {"ConsecutiveStreak": 5}, "earned_at": expired}],
             }))?,
         )?;
         let start = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             let record = || {
                 start.wait();
-                load_at(&path)?;
-                record_at(&path, &scores()).map(|_| ())
+                load_at(&path, now)?;
+                let evaluated = evaluated_at(now + jiff::SignedDuration::from_nanos(1));
+                record_at(&path, &evaluated).map(|_| ())
             };
             let first = scope.spawn(record);
             record()?;
@@ -537,9 +678,15 @@ mod tests {
                 .map_err(|_| io::Error::other("成績の保存スレッドが異常終了しました。"))?
         })?;
 
-        let stats = load_from(&path)?;
+        let stats = load_now(&path)?;
         assert_eq!(stats.results.len(), 3);
-        assert_eq!(stats.current_streak, 3);
+        assert_eq!(
+            stats.results.first().map(|result| result.timestamp),
+            Some(expired)
+        );
+        assert_eq!(stats.badges_reset_at, Some(now));
+        assert!(stats.badges.is_empty());
+        assert_eq!(stats.current_streak, 2);
         assert_eq!(stats.buddy.exp, 2);
         Ok(())
     }
@@ -555,16 +702,24 @@ mod tests {
         fs::create_dir(&path)?;
         let witness = path.join("keep");
         fs::write(&witness, b"existing")?;
+        let completed_at = Timestamp::now() - jiff::SignedDuration::from_hours(1);
+        let pending = evaluated_at(completed_at);
 
         assert!(write_history(&path, b"new", WriteMode::Replace).is_err());
         assert_eq!(fs::read(&witness)?, b"existing");
         assert_eq!(fs::read_dir(&*dir)?.count(), 1);
+        assert!(record_at(&path, &pending).is_err());
 
         fs::remove_file(witness)?;
         fs::remove_dir(&path)?;
-        let stats = record_at(&path, &scores())?;
+        let stats = record_at(&path, &pending)?;
         assert_eq!(stats.results.len(), 1);
-        assert_eq!(load_from(&path)?.results.len(), 1);
+        let loaded = load_now(&path)?;
+        assert_eq!(
+            loaded.results.first().map(|result| result.timestamp),
+            Some(completed_at)
+        );
+        assert_eq!(loaded.results.len(), 1);
         Ok(())
     }
 }

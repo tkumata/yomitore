@@ -1,5 +1,5 @@
 use crate::{api_client::ApiClient, evaluation::Outcome};
-use crate::{models::EvaluationScores, stats::TrainingStats};
+use crate::{models::TrainingResult, stats::TrainingStats};
 use rand::RngExt;
 use ratatui::{layout::Rect, style::Style};
 use ratatui_textarea::{TextArea, WrapMode};
@@ -79,7 +79,7 @@ pub struct App {
     pub view_mode: ViewMode,
     pub stats: TrainingStats,
     pub stats_load_error: Option<String>,
-    pub pending_evaluation: Option<EvaluationScores>,
+    pub pending_evaluation: Option<TrainingResult>,
     pub character_count: u16,
     pub selected_menu_item: usize,
     pub diagnosis_mode: bool,
