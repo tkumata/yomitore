@@ -26,25 +26,18 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     app.update_terminal_size(frame.area().width, frame.area().height);
 
     match app.view_mode {
-        ViewMode::Menu => {
-            render_menu_view(app, frame);
-            return;
-        }
-        ViewMode::Report => {
-            render_report_view(app, frame);
-            return;
-        }
-        ViewMode::Help => {
-            render_help_view(app, frame);
-            return;
-        }
-        ViewMode::Settings => {
-            render_settings_view(app, frame);
-            return;
-        }
-        ViewMode::Normal | ViewMode::Editing => {}
+        ViewMode::Menu => render_menu_view(app, frame),
+        ViewMode::Report => render_report_view(app, frame),
+        ViewMode::Settings => render_settings_view(app, frame),
+        ViewMode::Normal | ViewMode::Editing => render_training_view(app, frame),
     }
 
+    if let Some(scroll) = app.help_scroll {
+        render_help_overlay(frame, app.calculate_overlay_area(), scroll);
+    }
+}
+
+fn render_training_view(app: &mut App, frame: &mut Frame) {
     let main_layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -69,12 +62,11 @@ pub fn render(app: &mut App, frame: &mut Frame) {
 
     render_original_text(app, frame, *original_area);
     render_summary_input(app, frame, *summary_area);
+    render_status_bar(app, frame, *status_area);
 
     if app.show_evaluation_overlay {
         render_evaluation_overlay(app, frame);
     }
-
-    render_status_bar(app, frame, *status_area);
 }
 
 fn render_header(app: &App, frame: &mut Frame, area: Rect) {
@@ -167,64 +159,19 @@ fn render_summary_input(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
+fn prepare_overlay(frame: &mut Frame, area: Rect) {
+    let full_area = frame.area();
+    // shortcut: the terminal chooses the dim intensity, until its theme colors are available.
+    frame.buffer_mut().set_style(full_area, Style::new().dim());
+    frame.render_widget(
+        Clear,
+        area.outer(Margin::new(OVERLAY_MARGIN, OVERLAY_MARGIN)),
+    );
+}
+
 fn render_evaluation_overlay(app: &App, frame: &mut Frame) {
     let overlay_area = app.calculate_overlay_area();
-
-    let outer_area = Rect {
-        x: overlay_area.x.saturating_sub(OVERLAY_MARGIN),
-        y: overlay_area.y.saturating_sub(OVERLAY_MARGIN),
-        width: overlay_area
-            .width
-            .saturating_add(OVERLAY_MARGIN.saturating_mul(2)),
-        height: overlay_area
-            .height
-            .saturating_add(OVERLAY_MARGIN.saturating_mul(2)),
-    };
-
-    if OVERLAY_MARGIN > 0 {
-        let top = Rect {
-            x: outer_area.x,
-            y: outer_area.y,
-            width: outer_area.width,
-            height: OVERLAY_MARGIN,
-        };
-        let bottom = Rect {
-            x: outer_area.x,
-            y: outer_area
-                .y
-                .saturating_add(outer_area.height.saturating_sub(OVERLAY_MARGIN)),
-            width: outer_area.width,
-            height: OVERLAY_MARGIN,
-        };
-        let left = Rect {
-            x: outer_area.x,
-            y: outer_area.y.saturating_add(OVERLAY_MARGIN),
-            width: OVERLAY_MARGIN,
-            height: outer_area
-                .height
-                .saturating_sub(OVERLAY_MARGIN.saturating_mul(2)),
-        };
-        let right = Rect {
-            x: outer_area
-                .x
-                .saturating_add(outer_area.width.saturating_sub(OVERLAY_MARGIN)),
-            y: outer_area.y.saturating_add(OVERLAY_MARGIN),
-            width: OVERLAY_MARGIN,
-            height: outer_area
-                .height
-                .saturating_sub(OVERLAY_MARGIN.saturating_mul(2)),
-        };
-
-        frame.render_widget(Clear, top);
-        frame.render_widget(Clear, bottom);
-        frame.render_widget(Clear, left);
-        frame.render_widget(Clear, right);
-    }
-
-    frame.render_widget(Clear, overlay_area);
-
-    let black_background = Paragraph::new("").style(Style::default().bg(Color::Black));
-    frame.render_widget(black_background, overlay_area);
+    prepare_overlay(frame, overlay_area);
 
     let border_color = match app.evaluation_outcome {
         Some(Outcome::Pass) => Color::Green,
@@ -448,20 +395,8 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_help_view(app: &App, frame: &mut Frame) {
-    let layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(3),
-        ])
-        .split(frame.area());
-    let [header_area, body_area, status_area] = layout.as_ref() else {
-        return;
-    };
-    render_header(app, frame, *header_area);
-
+fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16) {
+    prepare_overlay(frame, area);
     let help_content = help::HELP_CONTENT;
     let help_text = if help_content.is_empty() {
         "ヘルプファイルが見つかりません。\n\ndocs/HELP.md を作成してください。"
@@ -477,11 +412,9 @@ fn render_help_view(app: &App, frame: &mut Frame) {
     let paragraph = Paragraph::new(help_text)
         .block(block)
         .wrap(Wrap { trim: false })
-        .scroll((app.help_scroll, 0))
-        .style(Style::default());
+        .scroll((scroll, 0));
 
-    frame.render_widget(paragraph, *body_area);
-    render_status_bar(app, frame, *status_area);
+    frame.render_widget(paragraph, area);
 }
 
 fn build_menu_lines(selected_menu_item: usize, diagnosis_mode: bool) -> Vec<Line<'static>> {
@@ -575,6 +508,51 @@ mod tests {
             assert!(rendered.contains(expected));
             assert!(rendered.contains("確認できた理解"));
             assert!(cells.iter().any(|cell| cell.fg == color));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn dialogs_dim_the_background_and_restore_it_when_closed()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = App::default();
+        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+        let mut draw = |app: &mut App| {
+            terminal
+                .draw(|frame| render(app, frame))
+                .map(|frame| frame.buffer.clone())
+        };
+        let dim = Modifier::DIM;
+
+        for mode in [ViewMode::Menu, ViewMode::Normal] {
+            app.view_mode = mode;
+            let base = draw(&mut app)?;
+            let overlay = app.calculate_overlay_area();
+            let status = (0, 27);
+
+            app.show_evaluation_overlay = mode == ViewMode::Normal;
+            let evaluation = draw(&mut app)?;
+            if app.show_evaluation_overlay {
+                assert!(evaluation[status].modifier.contains(dim));
+                assert_eq!(evaluation[status].symbol(), base[status].symbol());
+                assert!(!evaluation[(overlay.x, overlay.y)].modifier.contains(dim));
+            }
+
+            app.help_scroll = Some(0);
+            let help = draw(&mut app)?;
+            assert!(help[status].modifier.contains(dim));
+            assert_eq!(help[status].symbol(), base[status].symbol());
+            assert!(!help[(overlay.x, overlay.y)].modifier.contains(dim));
+            assert_ne!(help, evaluation);
+
+            app.help_scroll = None;
+            assert_eq!(draw(&mut app)?, evaluation);
+            app.show_evaluation_overlay = false;
+            assert_eq!(draw(&mut app)?, base);
         }
         Ok(())
     }

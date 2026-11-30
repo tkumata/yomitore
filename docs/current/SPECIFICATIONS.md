@@ -219,6 +219,12 @@ const MIN_OVERLAY_WIDTH: u16 = 40;
 const MIN_OVERLAY_HEIGHT: u16 = 10;
 ```
 
+- 評価結果とヘルプは、画面中央のダイアログに表示する。
+- ヘルプは、メニューまたはトレーニング画面に重ねて表示する。
+- ダイアログの背後は、ステータスバーを含めて端末の減光表示を使う。減光の強さは端末が決める。
+- ダイアログの本文と枠は、通常の明るさで表示する。
+- ダイアログを閉じると、開く前の表示に戻る。
+
 **動的画面サイズ取得**:
 
 ```rust
@@ -423,7 +429,6 @@ pub enum ViewMode {
     Normal,    // トレーニング画面
     Editing,   // 要約入力モード
     Report,    // レポート画面
-    Help,      // ヘルプ画面
 }
 
 pub struct App {
@@ -441,7 +446,7 @@ pub struct App {
     pub stats: TrainingStats,
     pub character_count: u16,
     pub selected_menu_item: usize,
-    pub help_scroll: u16,
+    pub help_scroll: Option<u16>, // ヘルプ表示中のスクロール位置
     pub terminal_width: u16,
     pub terminal_height: u16,
 }

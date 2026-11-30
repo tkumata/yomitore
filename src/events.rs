@@ -25,23 +25,28 @@ pub fn handle_events(app: &mut App) -> Result<Option<AppAction>, AppError> {
                 return Ok(None);
             }
 
-            match app.view_mode {
-                ViewMode::Menu => return Ok(handle_menu_events(app, key)),
-                ViewMode::Report => {
-                    handle_report_events(app, key);
-                    return Ok(None);
-                }
-                ViewMode::Help => {
-                    handle_help_events(app, key);
-                    return Ok(None);
-                }
-                ViewMode::Settings => return Ok(handle_settings_events(app, key)),
-                ViewMode::Editing => return Ok(handle_editing_events(app, key)),
-                ViewMode::Normal => return Ok(handle_normal_mode_events(app, key)),
-            }
+            return Ok(handle_key_event(app, key));
         }
     }
     Ok(None)
+}
+
+fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
+    if let Some(scroll) = app.help_scroll {
+        handle_help_events(app, key, scroll);
+        return None;
+    }
+
+    match app.view_mode {
+        ViewMode::Menu => handle_menu_events(app, key),
+        ViewMode::Report => {
+            handle_report_events(app, key);
+            None
+        }
+        ViewMode::Settings => handle_settings_events(app, key),
+        ViewMode::Editing => handle_editing_events(app, key),
+        ViewMode::Normal => handle_normal_mode_events(app, key),
+    }
 }
 
 fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
@@ -75,7 +80,7 @@ fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> 
             app.enter_report_view();
         }
         KeyCode::Char('h') => {
-            app.enter_help_view();
+            app.help_scroll = Some(0);
         }
         KeyCode::Char('s') => app.enter_settings_view(app.settings.groq_from_env),
         KeyCode::Char('q') => {
@@ -417,17 +422,16 @@ fn handle_report_events(app: &mut App, key: event::KeyEvent) {
     }
 }
 
-fn handle_help_events(app: &mut App, key: event::KeyEvent) {
+fn handle_help_events(app: &mut App, key: event::KeyEvent, scroll: u16) {
     match key.code {
         KeyCode::Char('h') => {
-            app.return_from_aux_view();
-            app.help_scroll = 0;
+            app.help_scroll = None;
         }
         KeyCode::Down | KeyCode::Char('j') => {
-            app.help_scroll = app.help_scroll.saturating_add(1);
+            app.help_scroll = Some(scroll.saturating_add(1));
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            app.help_scroll = app.help_scroll.saturating_sub(1);
+            app.help_scroll = Some(scroll.saturating_sub(1));
         }
         KeyCode::Char('q') => {
             app.should_quit = true;
@@ -472,7 +476,7 @@ fn handle_normal_mode_events(app: &mut App, key: event::KeyEvent) -> Option<AppA
         }
         KeyCode::Char('s') => app.enter_settings_view(app.settings.groq_from_env),
         KeyCode::Char('h') => {
-            app.enter_help_view();
+            app.help_scroll = Some(0);
         }
         KeyCode::Char('q') => {
             app.should_quit = true;
@@ -515,8 +519,8 @@ fn calculate_max_scroll(text: &str, visible_height: u16, visible_width: u16) -> 
 mod tests {
     use super::{
         App, AppAction, KeyCode, KeyModifiers, SettingsFocus, ViewMode, calculate_max_scroll,
-        handle_editing_events, handle_menu_events, handle_normal_mode_events, handle_report_events,
-        handle_settings_events, handle_summary_key,
+        handle_editing_events, handle_key_event, handle_menu_events, handle_normal_mode_events,
+        handle_report_events, handle_settings_events, handle_summary_key,
     };
     use crate::app::SUMMARY_LINE_ENDING;
     use ratatui::{
@@ -526,6 +530,29 @@ mod tests {
         style::Modifier,
     };
     use ratatui_textarea::TextArea;
+
+    #[test]
+    fn help_handles_keys_without_changing_the_evaluation_behind_it() {
+        let mut app = App::default();
+        app.begin_training_generation(false);
+        app.apply_generated_text("原文".to_owned());
+        app.finish_evaluation("評価結果".to_owned(), crate::evaluation::Outcome::Pass);
+        app.evaluation_overlay_scroll = 2;
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        assert!(handle_key_event(&mut app, key(KeyCode::Char('h'))).is_none());
+        assert!(handle_key_event(&mut app, key(KeyCode::Down)).is_none());
+        assert_eq!(app.help_scroll, Some(1));
+        assert!(handle_key_event(&mut app, key(KeyCode::Char('e'))).is_none());
+        assert!(handle_key_event(&mut app, key(KeyCode::Char('n'))).is_none());
+        assert!(handle_key_event(&mut app, key(KeyCode::Char('h'))).is_none());
+
+        assert_eq!(app.help_scroll, None);
+        assert_eq!(app.original_text_scroll, 0);
+        assert_eq!(app.evaluation_overlay_scroll, 2);
+        assert!(app.show_evaluation_overlay);
+        assert!(matches!(app.view_mode, ViewMode::Normal));
+    }
 
     #[test]
     fn report_scroll_keys_work_and_reopening_resets_the_position() {

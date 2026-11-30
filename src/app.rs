@@ -10,7 +10,6 @@ pub enum ViewMode {
     Normal,
     Editing,
     Report,
-    Help,
     Settings,
 }
 
@@ -59,7 +58,6 @@ pub const STATUS_MENU: &str = "文字数を選び ENTER で開始";
 pub const STATUS_NORMAL: &str = "通常モード。'i' で要約を入力。";
 pub const STATUS_EDITING: &str = "入力モード。Esc で戻る。";
 pub const STATUS_REPORT: &str = "レポート表示中。'r' で閉じる。";
-pub const STATUS_HELP: &str = "ヘルプ表示中。'h' で閉じる";
 pub const STATUS_GENERATING: &str = "文章を生成中...";
 pub const STATUS_NEXT_GENERATING: &str = "次の文章を生成中...";
 const STATUS_GENERATION_FAILED: &str = "文章を生成できませんでした。'n' で再試行。";
@@ -85,7 +83,7 @@ pub struct App {
     pub character_count: u16,
     pub selected_menu_item: usize,
     pub diagnosis_mode: bool,
-    pub help_scroll: u16,
+    pub help_scroll: Option<u16>,
     pub report_scroll: u16,
     pub should_quit: bool,
     pub evaluation_outcome: Option<Outcome>,
@@ -114,7 +112,7 @@ impl Default for App {
             character_count: 400,
             selected_menu_item: 0,
             diagnosis_mode: false,
-            help_scroll: 0,
+            help_scroll: None,
             report_scroll: 0,
             should_quit: false,
             evaluation_outcome: None,
@@ -171,11 +169,6 @@ impl App {
         self.view_mode = ViewMode::Report;
         self.status_message = STATUS_REPORT.to_string();
         self.report_scroll = 0;
-    }
-
-    pub fn enter_help_view(&mut self) {
-        self.view_mode = ViewMode::Help;
-        self.status_message = STATUS_HELP.to_string();
     }
 
     pub fn enter_settings_view(&mut self, groq_from_env: bool) {
