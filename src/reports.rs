@@ -1,7 +1,7 @@
 use crate::evaluation::SCORE_LABELS;
-use crate::models::{DailyStats, EvaluationSummary, WeeklyStats};
+use crate::models::{DailyStats, WeeklyStats};
 use crate::stats::{TrainingStats, required_exp_for_level};
-use crate::stats_analysis::get_recent_evaluation_summaries;
+use crate::stats_analysis::get_recent_evaluation_summary;
 use jiff::{Span as DateSpan, Timestamp, civil::Date, tz::TimeZone};
 use ratatui::{
     prelude::*,
@@ -9,12 +9,12 @@ use ratatui::{
 };
 use std::collections::HashMap;
 
-const REPORT_DAYS: usize = 180;
+const DAILY_REPORT_MONTHS: i32 = 10;
 const WEEKS_TO_SHOW: usize = 4;
 const MAX_BADGES_DISPLAY: usize = 20;
 const HEATMAP_CELL: &str = "■";
-const HEATMAP_REVIEW_CELL: &str = "◆";
-const HEATMAP_EMPTY_CELL: &str = "·";
+const HEATMAP_REVIEW_COLOR: Color = Color::Cyan;
+const HEATMAP_EMPTY_CELL: &str = "□";
 const HEATMAP_LABEL_SUFFIX: &str = " ";
 
 const BUDDY_LEVEL_1_A: &str = r"
@@ -102,79 +102,35 @@ fn render_badge_section(stats: &TrainingStats) -> Vec<Line<'static>> {
     lines
 }
 
-fn append_score_summary<const N: usize>(
-    lines: &mut Vec<Line<'static>>,
-    title: &str,
-    labels: [&str; N],
-    summary: EvaluationSummary<N>,
-    width: usize,
-) {
-    if summary.count == 0 {
-        return;
-    }
-    lines.push(Line::from(Span::styled(
-        format!("{title}・{}件（平均/中央値）", summary.count),
-        Style::default().fg(Color::Cyan).bold(),
-    )));
-    let mut row = Line::default();
-    for (label, score) in labels
-        .into_iter()
-        .zip(summary.scores)
-        .filter_map(|(label, score)| score.map(|score| (label, score)))
-    {
-        let item = Span::raw(format!("{label} {:.1}/{:.1}", score.average, score.median));
-        if !row.spans.is_empty() {
-            if row.width() + 2 + item.width() <= width {
-                row.spans.push(Span::raw("  "));
-            } else {
-                lines.push(std::mem::take(&mut row));
-            }
-        }
-        row.spans.push(item);
-    }
-    if !row.spans.is_empty() {
-        lines.push(row);
-    }
-}
-
 fn render_evaluation_summary(
     stats: &TrainingStats,
+    days: usize,
     today: Date,
     zone: &TimeZone,
-    width: usize,
 ) -> Vec<Line<'static>> {
-    let (legacy, summary, reading) =
-        get_recent_evaluation_summaries(&stats.results, REPORT_DAYS, today, zone);
-    let [explicit_information, overall_meaning, relationships] = SCORE_LABELS;
-    let mut lines = Vec::new();
-    append_score_summary(
-        &mut lines,
-        "読解 v3 0〜4点",
-        [
-            explicit_information,
-            overall_meaning,
-            relationships,
-            "総合/100",
-        ],
-        reading,
-        width,
-    );
-    append_score_summary(
-        &mut lines,
-        "要約 v2 0〜4点",
-        ["忠実性", "網羅性", "重要度", "簡潔性", "明瞭性", "総合/100"],
-        summary,
-        width,
-    );
-    append_score_summary(
-        &mut lines,
-        "要約 v1 1〜5点",
-        ["重要情報", "簡潔性", "正確性"],
-        legacy,
-        width,
-    );
-    if lines.is_empty() {
-        lines.push(Line::from("評価スコアなし"));
+    let reading = get_recent_evaluation_summary(&stats.results, days, today, zone);
+    if reading.count == 0 {
+        return vec![Line::from("評価スコアなし")];
+    }
+
+    let mut lines = vec![
+        Line::from(Span::styled(
+            format!("採点済みトレーニング・{}回", reading.count),
+            Style::default().fg(Color::Cyan).bold(),
+        )),
+        Line::from("平均 / 中央値"),
+    ];
+    let labels = SCORE_LABELS
+        .into_iter()
+        .map(|label| (label, 4))
+        .chain([("総合得点", 100)]);
+    for ((label, max_score), score) in labels.zip(reading.scores) {
+        if let Some(score) = score {
+            lines.push(Line::from(format!(
+                "{label}（{max_score}点満点） {:.1} / {:.1}",
+                score.average, score.median
+            )));
+        }
     }
     lines
 }
@@ -239,15 +195,17 @@ pub fn render_unified_report(
         return;
     };
 
-    let daily_stats = stats.get_daily_stats(REPORT_DAYS, today, &zone);
+    let days = daily_report_days(today);
+    let daily_stats = stats.get_daily_stats(days, today, &zone);
     let monthly_block = Block::default()
-        .title("過去180日 (↑/↓・k/j)")
+        .title(format!("日次 (過去{DAILY_REPORT_MONTHS}か月)"))
+        .title_bottom(Line::from(" ↑/↓・k/j ").right_aligned())
         .borders(Borders::ALL);
     let monthly_inner = monthly_block.inner(*monthly_area);
     frame.render_widget(monthly_block, *monthly_area);
-    let mut lines =
-        render_evaluation_summary(stats, today, &zone, usize::from(monthly_inner.width));
-    lines.extend(create_heatmap_for_date(&daily_stats, today).lines);
+    let mut lines = render_evaluation_summary(stats, days, today, &zone);
+    lines.push(Line::default());
+    lines.extend(create_heatmap_for_date(&daily_stats, today, days).lines);
     let max_scroll = lines
         .len()
         .saturating_sub(usize::from(monthly_inner.height));
@@ -265,14 +223,23 @@ pub fn render_unified_report(
     frame.render_widget(paragraph, weekly_inner);
 }
 
-fn create_heatmap_for_date(daily_stats: &HashMap<Date, DailyStats>, today: Date) -> Text<'static> {
+fn daily_report_days(today: Date) -> usize {
+    let boundary = today - DateSpan::new().months(DAILY_REPORT_MONTHS);
+    (today - boundary).get_days().unsigned_abs() as usize
+}
+
+fn create_heatmap_for_date(
+    daily_stats: &HashMap<Date, DailyStats>,
+    today: Date,
+    days: usize,
+) -> Text<'static> {
     let mut lines = Vec::new();
 
-    let start_offset = i64::try_from(REPORT_DAYS.saturating_sub(1)).unwrap_or(i64::MAX);
+    let start_offset = i64::try_from(days.saturating_sub(1)).unwrap_or(i64::MAX);
     let start_date = today - DateSpan::new().days(start_offset);
     let leading_days = start_date.weekday().to_sunday_zero_offset();
     let grid_start = start_date - DateSpan::new().days(leading_days);
-    let week_count = (REPORT_DAYS + usize::from(leading_days.unsigned_abs())).div_ceil(7);
+    let week_count = (days + usize::from(leading_days.unsigned_abs())).div_ceil(7);
 
     let week_starts: Vec<Date> = (0..week_count)
         .map(|week| {
@@ -295,8 +262,7 @@ fn create_heatmap_for_date(daily_stats: &HashMap<Date, DailyStats>, today: Date)
             }
 
             if let Some(stats) = daily_stats.get(&date) {
-                let (symbol, style) = get_heatmap_cell_style(stats);
-                line_spans.push(Span::styled(symbol, style));
+                line_spans.push(Span::styled(HEATMAP_CELL, get_heatmap_cell_style(stats)));
             } else {
                 line_spans.push(Span::styled(
                     HEATMAP_CELL,
@@ -326,7 +292,8 @@ fn create_heatmap_for_date(daily_stats: &HashMap<Date, DailyStats>, today: Date)
             Style::default().fg(Color::Rgb(0, 255, 0)).bold(),
         ),
         Span::raw(" 全合格  "),
-        Span::raw(format!("{HEATMAP_REVIEW_CELL} 要確認")),
+        Span::styled(HEATMAP_CELL, Style::default().fg(HEATMAP_REVIEW_COLOR)),
+        Span::raw(" 要確認"),
     ]));
 
     Text::from(lines)
@@ -365,29 +332,22 @@ fn create_bar_chart_without_badges(weekly_stats: &[WeeklyStats], width: usize) -
     Text::from(lines)
 }
 
-fn get_heatmap_cell_style(stats: &DailyStats) -> (&'static str, Style) {
-    let symbol = if stats.review > 0 {
-        HEATMAP_REVIEW_CELL
-    } else {
-        HEATMAP_CELL
-    };
+fn get_heatmap_cell_style(stats: &DailyStats) -> Style {
+    if stats.review > 0 {
+        return Style::default().fg(HEATMAP_REVIEW_COLOR);
+    }
     let correct = stats.correct;
     let total = correct + stats.incorrect;
     if total == 0 {
-        let color = if stats.review > 0 {
-            Color::Yellow
-        } else {
-            Color::DarkGray
-        };
-        return (symbol, Style::default().fg(color));
+        return Style::default().fg(Color::DarkGray);
     }
 
     if correct == 0 {
-        return (symbol, Style::default().fg(Color::Red));
+        return Style::default().fg(Color::Red);
     }
 
     if correct == total {
-        return (symbol, Style::default().fg(Color::Rgb(0, 255, 0)).bold());
+        return Style::default().fg(Color::Rgb(0, 255, 0)).bold();
     }
 
     let color = if correct.saturating_mul(10) >= total.saturating_mul(8) {
@@ -398,7 +358,7 @@ fn get_heatmap_cell_style(stats: &DailyStats) -> (&'static str, Style) {
         Color::Yellow
     };
 
-    (symbol, Style::default().fg(color))
+    Style::default().fg(color)
 }
 
 fn calculate_bar_height(value: usize, max_value: usize, max_len: usize) -> usize {
@@ -434,45 +394,43 @@ mod tests {
         clippy::panic_in_result_fn,
         reason = "Test assertions report the failed invariant"
     )]
-    fn report_displays_three_versions_and_scrolls_on_an_80_by_22_terminal()
+    fn report_displays_scores_on_separate_rows_and_scrolls()
     -> Result<(), Box<dyn std::error::Error>> {
         let now = Timestamp::now() - jiff::SignedDuration::from_hours(12);
         let mut stats: TrainingStats = serde_json::from_value(serde_json::json!({
             "results": [{
                 "timestamp": now,
-                "passed": true,
-                "evaluation": {
-                    "appropriate": true, "importance": 4, "conciseness": 3, "accuracy": 5,
-                    "improvement1": "a", "improvement2": "b", "improvement3": "c",
-                    "overall_passed": true
-                }
-            }, {
-                "timestamp": now,
-                "evaluation_version": "v2",
-                "evaluation": {
-                    "scores": {
-                        "faithfulness": 3.5, "coverage": 4, "relevance": 4,
-                        "conciseness": 4, "clarity": 4, "critical_error": 0.30
-                    },
-                    "total_score": 95, "judgment": "excellent", "improvements": ["a", "b", "c"]
-                }
+                "evaluation_version": "v3",
+                "outcome": "pass"
             }]
         }))?;
         let mut scores =
             crate::evaluation::parse_jev_response(&crate::evaluation::tests::response())
                 .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
         scores.critical_error = 0.5;
-        stats.add_evaluation(crate::models::EvaluationScores {
+        let evaluation = crate::models::EvaluationScores {
             total_score: scores.total_score(),
             scores,
             judgment: crate::evaluation::Judgment::Review,
             improvements: ["a".into(), "b".into(), "c".into()],
-        });
-        let mut terminal = Terminal::new(TestBackend::new(80, 22))?;
+        };
+        for age_days in [290, 330] {
+            stats.results.insert(
+                0,
+                crate::models::TrainingResult::new(
+                    now - jiff::SignedDuration::from_hours(age_days * 24),
+                    crate::models::RecordedOutcome::Evaluated {
+                        evaluation: evaluation.clone(),
+                    },
+                ),
+            );
+        }
+        stats.add_evaluation(evaluation);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
         let rendered_text = |buffer: &ratatui::buffer::Buffer| -> String {
             buffer
                 .content()
-                .chunks(80)
+                .chunks(100)
                 .map(|row| {
                     row.iter()
                         .map(Cell::symbol)
@@ -485,16 +443,21 @@ mod tests {
         let mut scroll = 0;
         let completed = terminal
             .draw(|frame| render_unified_report(frame, frame.area(), &stats, &mut scroll))?;
+        assert_eq!(
+            completed
+                .buffer
+                .content()
+                .iter()
+                .filter(|cell| cell.symbol() == "■" && cell.fg == Color::Cyan)
+                .count(),
+            3,
+            "the heatmap should include the two in-range records and the legend"
+        );
         let rendered = rendered_text(completed.buffer);
         for expected in [
-            "読解v30〜4点",
-            "要約v20〜4点",
-            "要約v11〜5点",
-            "明示情報3.5/3.5",
-            "忠実性3.5/3.5",
-            "簡潔性3.0/3.0",
-            "総合/10095.0/95.0",
-            "総合/10096.0/96.0",
+            "日次(過去10か月)",
+            "週次(過去4週)",
+            "↑/↓・k/j",
             "要確認1",
             "第4週",
         ] {
@@ -503,14 +466,31 @@ mod tests {
                 "missing {expected}\n{rendered}"
             );
         }
+        let monthly_rows: Vec<_> = rendered
+            .lines()
+            .filter_map(|line| line.split('│').nth(1))
+            .collect();
+        assert!(
+            monthly_rows.windows(8).any(|rows| matches!(rows, [
+            "採点済みトレーニング・2回",
+            "平均/中央値",
+            "明示情報（4点満点）3.5/3.5",
+            "全体の意味（4点満点）4.0/4.0",
+            "関係・推論（4点満点）4.0/4.0",
+            "総合得点（100点満点）96.0/96.0",
+            "",
+            heatmap_row,
+        ] if heatmap_row.starts_with('日'))),
+            "{rendered}"
+        );
         assert_eq!(rendered.matches("要確認0").count(), 3);
+        let mut terminal = Terminal::new(TestBackend::new(100, 16))?;
         scroll = u16::MAX;
         let completed = terminal
             .draw(|frame| render_unified_report(frame, frame.area(), &stats, &mut scroll))?;
         assert!(scroll > 0 && scroll < u16::MAX);
         let rendered = rendered_text(completed.buffer);
-        assert!(rendered.contains("◆要確認"), "{rendered}");
-        assert!(rendered.contains("第4週"));
+        assert!(rendered.contains("■要確認"), "{rendered}");
         Ok(())
     }
 
@@ -536,7 +516,7 @@ mod tests {
                 },
             ),
         ]);
-        let heatmap = create_heatmap_for_date(&daily_stats, today);
+        let heatmap = create_heatmap_for_date(&daily_stats, today, daily_report_days(today));
         let last_cell_color = |row: usize| {
             heatmap
                 .lines
@@ -570,13 +550,43 @@ mod tests {
     }
 
     #[test]
-    fn heatmap_distinguishes_review_only_days_from_failures_and_empty_days() {
-        let (symbol, style) = get_heatmap_cell_style(&DailyStats {
-            review: 1,
-            ..DailyStats::default()
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn heatmap_displays_review_cells_and_legend_as_cyan_squares() -> Result<(), String> {
+        let today = date(2026, 7, 2)?;
+        let yesterday = date(2026, 7, 1)?;
+        let daily_stats = HashMap::from([
+            (
+                today,
+                DailyStats {
+                    correct: 1,
+                    incorrect: 1,
+                    review: 1,
+                },
+            ),
+            (
+                yesterday,
+                DailyStats {
+                    review: 1,
+                    ..DailyStats::default()
+                },
+            ),
+        ]);
+        let heatmap = create_heatmap_for_date(&daily_stats, today, daily_report_days(today));
+        let cyan_squares = heatmap.lines.iter().filter_map(|line| {
+            line.spans
+                .iter()
+                .find(|span| span.style.fg == Some(Color::Cyan))
         });
-        assert_eq!(symbol, HEATMAP_REVIEW_CELL);
-        assert_eq!(style.fg, Some(Color::Yellow));
+        assert_eq!(
+            cyan_squares
+                .map(|span| span.content.as_ref())
+                .collect::<Vec<_>>(),
+            ["■"; 3]
+        );
+        Ok(())
     }
 
     #[test]
@@ -592,7 +602,12 @@ mod tests {
             },
         );
 
-        let rendered = text_content(create_heatmap_for_date(&daily_stats, today)).join("\n");
+        let rendered = text_content(create_heatmap_for_date(
+            &daily_stats,
+            today,
+            daily_report_days(today),
+        ))
+        .join("\n");
 
         if !rendered.contains(HEATMAP_CELL) {
             return Err("heatmap did not contain unicode block cells".to_string());
@@ -608,8 +623,18 @@ mod tests {
 
     #[test]
     fn heatmap_uses_compact_week_columns_without_header() -> Result<(), String> {
-        let today = date(2026, 7, 2)?;
-        let lines = text_content(create_heatmap_for_date(&HashMap::new(), today));
+        let today = date(2025, 12, 31)?;
+        let expected_cell_count = 45;
+        let heatmap = create_heatmap_for_date(&HashMap::new(), today, daily_report_days(today));
+        if heatmap
+            .lines
+            .iter()
+            .take(7)
+            .any(|row| row.width() != expected_cell_count + 3)
+        {
+            return Err("weekday rows should fit 45 single-column cells and the label".into());
+        }
+        let lines = text_content(heatmap);
         let first_line = lines
             .first()
             .ok_or_else(|| "heatmap did not render any rows".to_string())?;
@@ -628,7 +653,6 @@ mod tests {
                 .get("日 ".len()..)
                 .ok_or_else(|| format!("row was too short: {row}"))?;
             let cell_count = cells.chars().count();
-            let expected_cell_count = 26;
             if cell_count != expected_cell_count {
                 return Err(format!(
                     "expected {expected_cell_count} week columns, got {cell_count}"
@@ -642,9 +666,30 @@ mod tests {
     }
 
     #[test]
+    fn daily_report_ten_month_period_handles_month_end() -> Result<(), String> {
+        for year in [2024, 2025] {
+            let today = date(year, 12, 31)?;
+            let first_day = date(year, 3, 1)?;
+            let days = daily_report_days(today);
+            let start =
+                today - DateSpan::new().days(i64::try_from(days - 1).map_err(|e| e.to_string())?);
+            if start != first_day || days != 306 {
+                return Err(format!(
+                    "expected March 1 to December 31, got {start} to {today}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn heatmap_marks_out_of_range_cells_as_empty() -> Result<(), String> {
         let today = date(2026, 7, 2)?;
-        let lines = text_content(create_heatmap_for_date(&HashMap::new(), today));
+        let lines = text_content(create_heatmap_for_date(
+            &HashMap::new(),
+            today,
+            daily_report_days(today),
+        ));
         let saturday_row = lines
             .get(6)
             .ok_or_else(|| "heatmap did not render saturday row".to_string())?;
@@ -652,12 +697,12 @@ mod tests {
             .get(5)
             .ok_or_else(|| "heatmap did not render friday row".to_string())?;
 
-        if !saturday_row.ends_with(HEATMAP_EMPTY_CELL) {
+        if !saturday_row.ends_with('□') {
             return Err(format!(
                 "last saturday cell should be out of range: {saturday_row}"
             ));
         }
-        if !friday_row.ends_with(HEATMAP_EMPTY_CELL) {
+        if !friday_row.ends_with('□') {
             return Err(format!(
                 "last friday cell should be out of range: {friday_row}"
             ));

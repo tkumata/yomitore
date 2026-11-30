@@ -10,7 +10,8 @@ const FEEDBACK_LABELS: [&str; 3] = [
 ];
 const MEANING_CRITERION: &str = "原文と回答が伝える内容を対応づけてください。語句、語順、文体、能動と受動、箇条書きの違いがあっても、伝わる意味が同じなら同じ理解として扱ってください。原文と同じ語句の使用は求めず、長さ、簡潔さ、流暢さ、語彙の豊かさは評価しません。";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Pass,
     Fail,

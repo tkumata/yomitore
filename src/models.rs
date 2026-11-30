@@ -33,53 +33,116 @@ pub mod local_timestamp {
 pub struct TrainingResult {
     #[serde(serialize_with = "local_timestamp::serialize")]
     pub timestamp: Timestamp,
+    evaluation_version: EvaluationVersion,
     #[serde(flatten)]
     pub outcome: RecordedOutcome,
 }
 
 impl TrainingResult {
+    pub fn new(timestamp: Timestamp, outcome: RecordedOutcome) -> Self {
+        Self {
+            timestamp,
+            evaluation_version: EvaluationVersion::V3,
+            outcome,
+        }
+    }
+
     pub fn outcome(&self) -> Outcome {
         match &self.outcome {
-            RecordedOutcome::Weighted(WeightedOutcome::V3 { evaluation }) => {
-                evaluation.judgment.outcome()
-            }
-            RecordedOutcome::Weighted(WeightedOutcome::V2 { evaluation }) => {
-                evaluation.judgment.outcome()
-            }
-            RecordedOutcome::Legacy(legacy) if legacy.passed => Outcome::Pass,
-            RecordedOutcome::Legacy(_) => Outcome::Fail,
+            RecordedOutcome::Evaluated { evaluation } => evaluation.judgment.outcome(),
+            RecordedOutcome::Migrated(record) => match record.outcome {
+                MigratedOutcome::Judgment(judgment) => judgment.outcome(),
+                MigratedOutcome::Outcome(outcome) => outcome,
+            },
         }
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(untagged)]
-pub enum RecordedOutcome {
-    Weighted(WeightedOutcome),
-    Legacy(LegacyOutcome),
+enum EvaluationVersion {
+    #[serde(rename = "v3")]
+    V3,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(untagged)]
+pub enum RecordedOutcome {
+    Evaluated {
+        #[serde(deserialize_with = "deserialize_weighted_evaluation")]
+        evaluation: EvaluationScores,
+    },
+    Migrated(MigratedRecord),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct MigratedRecord {
+    pub outcome: MigratedOutcome,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug)]
+#[serde(untagged)]
+pub enum MigratedOutcome {
+    Judgment(Judgment),
+    Outcome(Outcome),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum MigrationResult {
+    Current(TrainingResult),
+    V2 {
+        timestamp: Timestamp,
+        #[serde(flatten)]
+        record: V2Record,
+    },
+    V1 {
+        timestamp: Timestamp,
+        #[serde(flatten)]
+        record: V1Record,
+    },
+}
+
+impl MigrationResult {
+    pub fn into_current(self) -> TrainingResult {
+        let (timestamp, outcome) = match self {
+            Self::Current(result) => return result,
+            Self::V2 { timestamp, record } => {
+                let V2Record::V2 { evaluation } = record;
+                (timestamp, MigratedOutcome::Judgment(evaluation.judgment))
+            }
+            Self::V1 { timestamp, record } => {
+                let outcome = if record.passed {
+                    Outcome::Pass
+                } else {
+                    Outcome::Fail
+                };
+                (timestamp, MigratedOutcome::Outcome(outcome))
+            }
+        };
+        TrainingResult::new(
+            timestamp,
+            RecordedOutcome::Migrated(MigratedRecord { outcome }),
+        )
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "evaluation_version")]
-pub enum WeightedOutcome {
+pub enum V2Record {
     #[serde(rename = "v2")]
     V2 {
         #[serde(deserialize_with = "deserialize_weighted_evaluation")]
         evaluation: EvaluationScores<SummaryScores>,
     },
-    #[serde(rename = "v3")]
-    V3 {
-        #[serde(deserialize_with = "deserialize_weighted_evaluation")]
-        evaluation: EvaluationScores,
-    },
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LegacyOutcome {
-    pub passed: bool,
-    #[serde(default)]
-    pub evaluation: Option<LegacyEvaluationScores>,
+pub struct V1Record {
+    passed: bool,
+    #[serde(default, rename = "evaluation")]
+    _evaluation: Option<LegacyEvaluationScores>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -148,7 +211,8 @@ fn deserialize_weighted_evaluation<'de, D: serde::Deserializer<'de>, S: Deserial
     Ok(evaluation)
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Deserialize)]
+#[expect(dead_code, reason = "Validate the saved v2 scores before migrating")]
 pub struct SummaryScores {
     #[serde(deserialize_with = "deserialize_bounded::<_, 4>")]
     pub faithfulness: f64,
@@ -164,8 +228,9 @@ pub struct SummaryScores {
     pub critical_error: f64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct LegacyEvaluationScores {
+#[derive(Deserialize)]
+#[expect(dead_code, reason = "Validate the saved v1 scores before migrating")]
+struct LegacyEvaluationScores {
     pub appropriate: bool,
     pub importance: u8,
     pub conciseness: u8,

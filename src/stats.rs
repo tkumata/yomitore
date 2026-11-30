@@ -1,7 +1,7 @@
 use crate::evaluation::Outcome;
 use crate::models::{
     Badge, BadgeType, Buddy, DailyStats, EvaluationScores, RecordedOutcome, TrainingResult,
-    WeeklyStats, WeightedOutcome, local_timestamp,
+    WeeklyStats, local_timestamp,
 };
 use crate::stats_analysis;
 use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
@@ -23,9 +23,9 @@ pub fn required_exp_for_level(level: u32) -> u32 {
     }
 }
 
-#[derive(Serialize, Deserialize, Default)]
-pub struct TrainingStats {
-    pub results: Vec<TrainingResult>,
+#[derive(Serialize, Deserialize)]
+pub struct TrainingStats<R = TrainingResult> {
+    pub results: Vec<R>,
     #[serde(default)]
     pub badges: Vec<Badge>,
     #[serde(default)]
@@ -34,6 +34,18 @@ pub struct TrainingStats {
     pub buddy: Buddy,
     #[serde(default, serialize_with = "local_timestamp::serialize_option")]
     pub last_training_date: Option<Timestamp>,
+}
+
+impl Default for TrainingStats {
+    fn default() -> Self {
+        Self {
+            results: Vec::new(),
+            badges: Vec::new(),
+            current_streak: 0,
+            buddy: Buddy::default(),
+            last_training_date: None,
+        }
+    }
 }
 
 impl TrainingStats {
@@ -96,17 +108,12 @@ impl TrainingStats {
     }
 
     pub fn add_evaluation(&mut self, evaluation: EvaluationScores) {
-        self.add_result(RecordedOutcome::Weighted(WeightedOutcome::V3 {
-            evaluation,
-        }));
+        self.add_result(RecordedOutcome::Evaluated { evaluation });
     }
 
     fn add_result(&mut self, outcome: RecordedOutcome) {
         let now = Timestamp::now();
-        let result = TrainingResult {
-            timestamp: now,
-            outcome,
-        };
+        let result = TrainingResult::new(now, outcome);
         let outcome = result.outcome();
         self.results.push(result);
         self.last_training_date = Some(now);
@@ -198,67 +205,33 @@ impl TrainingStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{LegacyEvaluationScores, LegacyOutcome};
+    use crate::models::{MigratedOutcome, MigratedRecord};
+    const PASS: RecordedOutcome = RecordedOutcome::Migrated(MigratedRecord {
+        outcome: MigratedOutcome::Outcome(Outcome::Pass),
+    });
+    const FAIL: RecordedOutcome = RecordedOutcome::Migrated(MigratedRecord {
+        outcome: MigratedOutcome::Outcome(Outcome::Fail),
+    });
 
-    fn legacy_result(timestamp: Timestamp, passed: bool) -> TrainingResult {
-        TrainingResult {
-            timestamp,
-            outcome: RecordedOutcome::Legacy(LegacyOutcome {
-                passed,
-                evaluation: None,
-            }),
-        }
+    fn migrated_result(timestamp: Timestamp, passed: bool) -> TrainingResult {
+        TrainingResult::new(timestamp, if passed { PASS } else { FAIL })
     }
+
     use crate::stats_analysis::{
         calculate_daily_stats, calculate_median, calculate_score_stats, calculate_weekly_stats,
     };
 
     #[test]
-    fn loads_legacy_evaluation_without_total_score() {
-        let legacy_stats = r#"{
-            "results": [{
-                "timestamp": "2026-09-24T12:00:00+09:00",
-                "passed": true,
-                "evaluation": {
-                    "appropriate": true,
-                    "importance": 4,
-                    "conciseness": 3,
-                    "accuracy": 5,
-                    "improvement1": "改善1",
-                    "improvement2": "改善2",
-                    "improvement3": "改善3",
-                    "overall_passed": true
-                }
-            }]
-        }"#;
-        let total_score = serde_json::from_str::<TrainingStats>(legacy_stats)
-            .map_err(|error| error.to_string())
-            .map(|stats| {
-                stats.results.first().map(|result| {
-                    if let RecordedOutcome::Legacy(legacy) = &result.outcome {
-                        legacy
-                            .evaluation
-                            .as_ref()
-                            .map(|evaluation| evaluation.total_score)
-                    } else {
-                        None
-                    }
-                })
-            });
-
-        assert_eq!(total_score, Ok(Some(Some(None))));
-    }
-
-    #[test]
-    fn legacy_stats_timestamps_keep_their_instants_and_local_offsets() {
-        let legacy = r#"{
-            "results": [{"timestamp": "2026-09-24T12:00:00.123456789+09:00", "passed": true}],
+    fn stats_timestamps_keep_their_instants_and_local_offsets() {
+        let history = r#"{
+            "results": [{"timestamp": "2026-09-24T12:00:00.123456789+09:00",
+                         "evaluation_version": "v3", "outcome": "pass"}],
             "badges": [{"badge_type": {"ConsecutiveStreak": 5},
                         "earned_at": "2026-09-24T03:00:01.120-04:00"}],
             "last_training_date": "2026-09-24T03:00:02.345Z"
         }"#;
-        let Ok(stats) = serde_json::from_str::<TrainingStats>(legacy) else {
-            unreachable!("invalid legacy stats fixture");
+        let Ok(stats) = serde_json::from_str::<TrainingStats>(history) else {
+            unreachable!("invalid stats fixture");
         };
         let timestamps = [
             (
@@ -323,10 +296,7 @@ mod tests {
         let mut stats = TrainingStats::default();
 
         for _ in 0..5 {
-            stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: None,
-            }));
+            stats.add_result(PASS);
         }
 
         let (consecutive, cumulative) = stats.get_badges_by_type();
@@ -334,10 +304,7 @@ mod tests {
         assert_eq!(cumulative.len(), 1);
 
         for _ in 0..5 {
-            stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: None,
-            }));
+            stats.add_result(PASS);
         }
 
         let (consecutive, cumulative) = stats.get_badges_by_type();
@@ -350,18 +317,12 @@ mod tests {
         let mut stats = TrainingStats::default();
 
         for _ in 0..5 {
-            stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: None,
-            }));
+            stats.add_result(PASS);
         }
 
         assert_eq!(stats.current_streak, 5);
 
-        stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-            passed: false,
-            evaluation: None,
-        }));
+        stats.add_result(FAIL);
 
         assert_eq!(stats.current_streak, 0);
 
@@ -374,10 +335,7 @@ mod tests {
         let mut stats = TrainingStats::default();
 
         for _ in 0..10 {
-            stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: None,
-            }));
+            stats.add_result(PASS);
         }
 
         stats.badges.clear();
@@ -399,13 +357,13 @@ mod tests {
             unreachable!("invalid timestamp fixture");
         };
 
-        stats.results.push(legacy_result(now, true));
-        stats.results.push(legacy_result(now, false));
+        stats.results.push(migrated_result(now, true));
+        stats.results.push(migrated_result(now, false));
 
         let Ok(yesterday) = "2026-07-02T14:59:59Z".parse() else {
             unreachable!("invalid timestamp fixture");
         };
-        stats.results.push(legacy_result(yesterday, true));
+        stats.results.push(migrated_result(yesterday, true));
 
         let daily_stats = calculate_daily_stats(&stats.results, 7, today, &zone);
 
@@ -427,11 +385,11 @@ mod tests {
         let mut stats = TrainingStats::default();
         let now = Timestamp::now();
 
-        stats.results.push(legacy_result(now, true));
+        stats.results.push(migrated_result(now, true));
 
         let last_week = now - SignedDuration::from_hours(168);
-        stats.results.push(legacy_result(last_week, false));
-        stats.results.push(legacy_result(last_week, false));
+        stats.results.push(migrated_result(last_week, false));
+        stats.results.push(migrated_result(last_week, false));
 
         let weekly_stats = calculate_weekly_stats(&stats.results, 4, now);
 
@@ -445,7 +403,7 @@ mod tests {
     #[test]
     fn weekly_stats_for_zero_weeks_are_empty() {
         let now = Timestamp::now();
-        let results = [legacy_result(now, true)];
+        let results = [migrated_result(now, true)];
         assert!(calculate_weekly_stats(&results, 0, now).is_empty());
     }
 
@@ -466,7 +424,7 @@ mod tests {
             (end - SignedDuration::from_nanos(1), true),
             (end, false),
         ]
-        .map(|(timestamp, passed)| legacy_result(timestamp, passed));
+        .map(|(timestamp, passed)| migrated_result(timestamp, passed));
 
         let counts: Vec<_> = calculate_weekly_stats(&results, 2, now)
             .iter()
@@ -487,86 +445,37 @@ mod tests {
             unreachable!("invalid timestamp fixtures");
         };
 
-        stats.results.push(TrainingResult {
-            timestamp: now,
-            outcome: RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: Some(LegacyEvaluationScores {
-                    appropriate: true,
-                    importance: 5,
-                    conciseness: 3,
-                    accuracy: 4,
-                    improvement1: "なし".to_string(),
-                    improvement2: "なし".to_string(),
-                    improvement3: "なし".to_string(),
-                    overall_passed: true,
-                    total_score: Some(80),
-                }),
-            }),
-        });
-        stats.results.push(TrainingResult {
-            timestamp: now,
-            outcome: RecordedOutcome::Legacy(LegacyOutcome {
-                passed: false,
-                evaluation: Some(LegacyEvaluationScores {
-                    appropriate: false,
-                    importance: 3,
-                    conciseness: 2,
-                    accuracy: 4,
-                    improvement1: "不足".to_string(),
-                    improvement2: "冗長".to_string(),
-                    improvement3: "不正確".to_string(),
-                    overall_passed: false,
-                    total_score: None,
-                }),
-            }),
-        });
-
-        let Some(result) = stats.results.first().cloned() else {
-            unreachable!("missing test result");
+        stats.results.push(migrated_result(now, true));
+        let evaluation = |score, total_score| RecordedOutcome::Evaluated {
+            evaluation: EvaluationScores {
+                scores: crate::evaluation::JevEvaluation {
+                    explicit_information: score,
+                    overall_meaning: 4.0,
+                    relationships: 4.0,
+                    critical_error: 0.0,
+                },
+                total_score,
+                judgment: crate::evaluation::Judgment::Good,
+                improvements: ["a".into(), "b".into(), "c".into()],
+            },
         };
-        stats.results.push(TrainingResult {
-            timestamp: earlier,
-            ..result.clone()
-        });
-        stats.results.push(TrainingResult {
-            timestamp: now + SignedDuration::from_hours(24),
-            ..result
-        });
-        let (summary, weighted, reading) =
-            stats_analysis::get_recent_evaluation_summaries(&stats.results, 1, today, &zone);
-        assert_eq!(weighted.count, 0);
-        assert_eq!(reading.count, 0);
+        for (timestamp, outcome) in [
+            (now, evaluation(2.0, 83)),
+            (now, evaluation(4.0, 100)),
+            (earlier, evaluation(0.0, 65)),
+            (now + SignedDuration::from_hours(24), evaluation(0.0, 65)),
+        ] {
+            stats.results.push(TrainingResult::new(timestamp, outcome));
+        }
+        let summary =
+            stats_analysis::get_recent_evaluation_summary(&stats.results, 1, today, &zone);
         assert_eq!(summary.count, 2);
-        let importance = summary
-            .scores
-            .first()
-            .and_then(Option::as_ref)
-            .map(|s| (s.average, s.median));
-        assert!(importance.is_some());
-        let importance = importance.unwrap_or((0.0, 0.0));
-        assert!((importance.0 - 4.0).abs() < f64::EPSILON);
-        assert!((importance.1 - 4.0).abs() < f64::EPSILON);
-
-        let conciseness = summary
-            .scores
-            .get(1)
-            .and_then(Option::as_ref)
-            .map(|s| (s.average, s.median));
-        assert!(conciseness.is_some());
-        let conciseness = conciseness.unwrap_or((0.0, 0.0));
-        assert!((conciseness.0 - 2.5).abs() < f64::EPSILON);
-        assert!((conciseness.1 - 2.5).abs() < f64::EPSILON);
-
-        let accuracy = summary
-            .scores
-            .get(2)
-            .and_then(Option::as_ref)
-            .map(|s| (s.average, s.median));
-        assert!(accuracy.is_some());
-        let accuracy = accuracy.unwrap_or((0.0, 0.0));
-        assert!((accuracy.0 - 4.0).abs() < f64::EPSILON);
-        assert!((accuracy.1 - 4.0).abs() < f64::EPSILON);
+        for (stats, expected) in summary.scores.iter().zip([3.0, 4.0, 4.0, 91.5]) {
+            assert!(stats.as_ref().is_some_and(|stats| {
+                (stats.average - expected).abs() < f64::EPSILON
+                    && (stats.median - expected).abs() < f64::EPSILON
+            }));
+        }
     }
 
     #[test]
@@ -600,13 +509,13 @@ mod tests {
         assert_eq!(stats.current_streak, 0);
 
         for _ in 0..3 {
-            stats.results.push(legacy_result(Timestamp::now(), true));
+            stats.results.push(migrated_result(Timestamp::now(), true));
         }
         stats.recalculate_streak();
         assert_eq!(stats.current_streak, 3);
 
-        stats.results.push(legacy_result(Timestamp::now(), false));
-        stats.results.push(legacy_result(Timestamp::now(), true));
+        stats.results.push(migrated_result(Timestamp::now(), false));
+        stats.results.push(migrated_result(Timestamp::now(), true));
         stats.recalculate_streak();
         assert_eq!(stats.current_streak, 1);
     }
@@ -633,43 +542,28 @@ mod tests {
         assert_eq!(stats.buddy.exp, 0);
 
         for _ in 0..5 {
-            stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: None,
-            }));
+            stats.add_result(PASS);
         }
         assert_eq!(stats.buddy.level, 2);
         assert_eq!(stats.buddy.exp, 0);
 
         for _ in 0..9 {
-            stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: None,
-            }));
+            stats.add_result(PASS);
         }
         assert_eq!(stats.buddy.level, 2);
         assert_eq!(stats.buddy.exp, 9);
 
-        stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-            passed: true,
-            evaluation: None,
-        }));
+        stats.add_result(PASS);
         assert_eq!(stats.buddy.level, 3);
         assert_eq!(stats.buddy.exp, 0);
 
         for _ in 0..4 {
-            stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-                passed: true,
-                evaluation: None,
-            }));
+            stats.add_result(PASS);
         }
         assert_eq!(stats.buddy.level, 3);
         assert_eq!(stats.buddy.exp, 4);
 
-        stats.add_result(RecordedOutcome::Legacy(LegacyOutcome {
-            passed: false,
-            evaluation: None,
-        }));
+        stats.add_result(FAIL);
         assert_eq!(stats.buddy.exp, 4);
     }
 
