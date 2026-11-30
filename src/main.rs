@@ -23,8 +23,9 @@ use crate::{
         parse_improvements, parse_jev_response,
     },
     events::AppAction,
-    models::EvaluationScores,
+    models::{EvaluationScores, RecordedOutcome, TrainingResult},
 };
+use jiff::Timestamp;
 use std::mem::DropGuard;
 
 #[tokio::main]
@@ -175,8 +176,8 @@ async fn handle_evaluate(app: &mut App, tui: &mut tui::Tui) -> Result<(), AppErr
     .await
     {
         Ok((jev_result, improvements)) => {
-            if let Some(scores) = finish_evaluation(app, jev_result, improvements) {
-                app.pending_evaluation = Some(scores);
+            if let Some(result) = finish_evaluation(app, jev_result, improvements) {
+                app.pending_evaluation = Some(result);
                 save_pending_evaluation(app);
             }
         }
@@ -241,22 +242,30 @@ fn finish_evaluation(
     app: &mut App,
     jev_result: JevEvaluation,
     improvements: [String; 3],
-) -> Option<EvaluationScores> {
+) -> Option<TrainingResult> {
+    let completed_at = Timestamp::now();
     let total_score = jev_result.total_score();
     let judgment = Judgment::from_scores(total_score, jev_result.critical_error);
     let display = format_jev_evaluation_display(&jev_result, total_score, judgment, &improvements);
     app.finish_evaluation(display, judgment.outcome());
-    (!app.diagnosis_mode && app.stats_load_error.is_none()).then_some(EvaluationScores {
-        scores: jev_result,
-        total_score,
-        judgment,
-        improvements,
+    (!app.diagnosis_mode && app.stats_load_error.is_none()).then(|| {
+        TrainingResult::new(
+            completed_at,
+            RecordedOutcome::Evaluated {
+                evaluation: EvaluationScores {
+                    scores: jev_result,
+                    total_score,
+                    judgment,
+                    improvements,
+                },
+            },
+        )
     })
 }
 
 fn save_pending_evaluation(app: &mut App) {
-    if let Some(scores) = &app.pending_evaluation {
-        match stats_store::record(scores) {
+    if let Some(result) = &app.pending_evaluation {
+        match stats_store::record(result) {
             Ok(stats) => {
                 app.stats = stats;
                 app.pending_evaluation = None;

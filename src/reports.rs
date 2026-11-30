@@ -405,10 +405,10 @@ mod tests {
     )]
     fn report_displays_scores_on_separate_rows_and_scrolls()
     -> Result<(), Box<dyn std::error::Error>> {
-        let now = Timestamp::now() - jiff::SignedDuration::from_hours(12);
+        let now = Timestamp::now();
         let mut stats: TrainingStats = serde_json::from_value(serde_json::json!({
             "results": [{
-                "timestamp": now,
+                "timestamp": now - jiff::SignedDuration::from_hours(12),
                 "evaluation_version": "v3",
                 "outcome": "pass"
             }]
@@ -423,18 +423,14 @@ mod tests {
             judgment: crate::evaluation::Judgment::Review,
             improvements: ["a".into(), "b".into(), "c".into()],
         };
-        for age_days in [330, 390] {
-            stats.results.insert(
-                0,
-                crate::models::TrainingResult::new(
-                    now - jiff::SignedDuration::from_hours(age_days * 24),
-                    crate::models::RecordedOutcome::Evaluated {
-                        evaluation: evaluation.clone(),
-                    },
-                ),
-            );
+        for age_days in [390, 330, 0] {
+            stats.results.push(crate::models::TrainingResult::new(
+                now - jiff::SignedDuration::from_hours(age_days * 24),
+                crate::models::RecordedOutcome::Evaluated {
+                    evaluation: evaluation.clone(),
+                },
+            ));
         }
-        stats.add_evaluation(evaluation);
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
         let rendered_text = |buffer: &ratatui::buffer::Buffer| -> String {
             buffer
