@@ -1,7 +1,11 @@
-use crate::app::{App, MENU_OPTIONS, SettingsFocus, ViewMode};
+use crate::app::{App, MENU_OPTIONS, ResetChoice, SettingsFocus, ViewMode};
 use crate::error::AppError;
+use crate::ui;
 use ratatui::{
-    crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    crossterm::event::{
+        self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    },
+    layout::{Position, Rect},
     widgets::{Paragraph, Wrap},
 };
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
@@ -15,18 +19,16 @@ pub enum AppAction {
     StartTraining,
     SaveSettings,
     RetrySave,
+    ResetStats,
 }
 
 pub fn handle_events(app: &mut App) -> Result<Option<AppAction>, AppError> {
     if event::poll(Duration::from_millis(EVENT_POLL_INTERVAL_MS))? {
-        let ev = event::read()?;
-        if let Event::Key(key) = ev {
-            if key.kind != KeyEventKind::Press {
-                return Ok(None);
-            }
-
-            return Ok(handle_key_event(app, key));
-        }
+        return Ok(match event::read()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => handle_key_event(app, key),
+            Event::Mouse(mouse) => handle_mouse_event(app, mouse),
+            _ => None,
+        });
     }
     Ok(None)
 }
@@ -39,14 +41,36 @@ fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
 
     match app.view_mode {
         ViewMode::Menu => handle_menu_events(app, key),
-        ViewMode::Report => {
-            handle_report_events(app, key);
-            None
-        }
+        ViewMode::Report => handle_report_events(app, key),
         ViewMode::Settings => handle_settings_events(app, key),
         ViewMode::Editing => handle_editing_events(app, key),
         ViewMode::Normal => handle_normal_mode_events(app, key),
     }
+}
+
+fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
+    if app.view_mode != ViewMode::Report
+        || app.help_scroll.is_some()
+        || mouse.kind != MouseEventKind::Down(MouseButton::Left)
+    {
+        return None;
+    }
+
+    let area = Rect::new(0, 0, app.terminal_width, app.terminal_height);
+    let position = Position::new(mouse.column, mouse.row);
+    if app.report_reset_choice.is_some() {
+        let (yes, no) = ui::report_reset_dialog_buttons(area);
+        if yes.contains(position) {
+            app.report_reset_choice = None;
+            return Some(AppAction::ResetStats);
+        }
+        if no.contains(position) {
+            app.report_reset_choice = None;
+        }
+    } else if ui::report_reset_button(area).contains(position) {
+        app.report_reset_choice = Some(ResetChoice::No);
+    }
+    None
 }
 
 fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
@@ -406,8 +430,35 @@ fn summary_row_end(input: &TextArea<'_>, home: bool) -> CursorMove {
     }
 }
 
-fn handle_report_events(app: &mut App, key: event::KeyEvent) {
+fn handle_report_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
+    if let Some(choice) = app.report_reset_choice {
+        return match key.code {
+            KeyCode::Enter => {
+                app.report_reset_choice = None;
+                matches!(choice, ResetChoice::Yes).then_some(AppAction::ResetStats)
+            }
+            KeyCode::Esc => {
+                app.report_reset_choice = None;
+                None
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                app.report_reset_choice = Some(match choice {
+                    ResetChoice::Yes => ResetChoice::No,
+                    ResetChoice::No => ResetChoice::Yes,
+                });
+                None
+            }
+            _ => None,
+        };
+    }
     match key.code {
+        KeyCode::Delete => app.report_reset_choice = Some(ResetChoice::No),
+        KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.weekly_report_scroll = app.weekly_report_scroll.saturating_add(1);
+        }
+        KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.weekly_report_scroll = app.weekly_report_scroll.saturating_sub(1);
+        }
         KeyCode::Down | KeyCode::Char('j') => {
             app.report_scroll = app.report_scroll.saturating_add(1);
         }
@@ -420,6 +471,7 @@ fn handle_report_events(app: &mut App, key: event::KeyEvent) {
         }
         _ => {}
     }
+    None
 }
 
 fn handle_help_events(app: &mut App, key: event::KeyEvent, scroll: u16) {
@@ -518,9 +570,10 @@ fn calculate_max_scroll(text: &str, visible_height: u16, visible_width: u16) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        App, AppAction, KeyCode, KeyModifiers, SettingsFocus, ViewMode, calculate_max_scroll,
-        handle_editing_events, handle_key_event, handle_menu_events, handle_normal_mode_events,
-        handle_report_events, handle_settings_events, handle_summary_key,
+        App, AppAction, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, Rect,
+        SettingsFocus, ViewMode, calculate_max_scroll, handle_editing_events, handle_key_event,
+        handle_menu_events, handle_mouse_event, handle_normal_mode_events, handle_report_events,
+        handle_settings_events, handle_summary_key, ui,
     };
     use crate::app::SUMMARY_LINE_ENDING;
     use ratatui::{
@@ -565,10 +618,91 @@ mod tests {
         handle_report_events(&mut app, key(KeyCode::Down));
         handle_report_events(&mut app, key(KeyCode::Char('k')));
         assert_eq!(app.report_scroll, 1);
+        assert_eq!(app.weekly_report_scroll, 0);
+        let shifted = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+        handle_report_events(&mut app, shifted(KeyCode::Down));
+        handle_report_events(&mut app, shifted(KeyCode::Down));
+        handle_report_events(&mut app, shifted(KeyCode::Up));
+        assert_eq!(app.weekly_report_scroll, 1);
+        assert_eq!(app.report_scroll, 1);
         handle_report_events(&mut app, key(KeyCode::Char('r')));
         handle_menu_events(&mut app, key(KeyCode::Char('r')));
         assert!(matches!(app.view_mode, ViewMode::Report));
         assert_eq!(app.report_scroll, 0);
+        assert_eq!(app.weekly_report_scroll, 0);
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn report_reset_requires_confirmation_and_buttons_match_click_targets()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = App::default();
+        app.enter_report_view();
+        let area = Rect::new(0, 0, 100, 30);
+        let reset = ui::report_reset_button(area);
+        let (yes, no) = ui::report_reset_dialog_buttons(area);
+        let mouse = |target: Rect, kind| MouseEvent {
+            kind,
+            column: target.x,
+            row: target.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let click = |target| mouse(target, MouseEventKind::Down(MouseButton::Left));
+        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+
+        let report = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert_eq!(reset.right(), area.right());
+        assert_eq!(reset.bottom(), area.bottom());
+        assert!(
+            report.buffer[(reset.x, reset.y)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(handle_mouse_event(&mut app, click(yes)).is_none());
+        assert!(app.report_reset_choice.is_none());
+
+        assert!(handle_mouse_event(&mut app, click(reset)).is_none());
+        let dialog = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert_eq!(dialog.buffer[(yes.x + 1, yes.y)].symbol(), "Y");
+        assert_eq!(dialog.buffer[(no.x + 1, no.y)].symbol(), "N");
+        assert!(
+            dialog.buffer[(yes.x + 1, yes.y)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            dialog.buffer[(no.x + 1, no.y)]
+                .modifier
+                .contains(Modifier::REVERSED | Modifier::UNDERLINED)
+        );
+        let right_click = mouse(yes, MouseEventKind::Down(MouseButton::Right));
+        assert!(handle_mouse_event(&mut app, right_click).is_none());
+        assert!(app.report_reset_choice.is_some());
+        assert!(handle_mouse_event(&mut app, click(no)).is_none());
+        assert!(app.report_reset_choice.is_none());
+        assert!(app.view_mode == ViewMode::Report);
+
+        assert!(handle_mouse_event(&mut app, click(reset)).is_none());
+        assert!(matches!(
+            handle_mouse_event(&mut app, click(yes)),
+            Some(AppAction::ResetStats)
+        ));
+        assert!(app.report_reset_choice.is_none());
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(handle_key_event(&mut app, key(KeyCode::Delete)).is_none());
+        assert!(handle_key_event(&mut app, key(KeyCode::Enter)).is_none());
+        assert!(app.report_reset_choice.is_none());
+        assert!(handle_key_event(&mut app, key(KeyCode::Delete)).is_none());
+        assert!(handle_key_event(&mut app, key(KeyCode::Tab)).is_none());
+        assert!(matches!(
+            handle_key_event(&mut app, key(KeyCode::Enter)),
+            Some(AppAction::ResetStats)
+        ));
+        Ok(())
     }
 
     #[test]

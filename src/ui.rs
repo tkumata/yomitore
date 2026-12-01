@@ -1,4 +1,4 @@
-use crate::app::{App, MENU_OPTIONS, OVERLAY_MARGIN, SettingsFocus, ViewMode};
+use crate::app::{App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, ViewMode};
 use crate::evaluation::Outcome;
 use crate::help;
 use crate::reports;
@@ -21,6 +21,9 @@ const MENU_TITLE_ART: [&str; 6] = [
 const MENU_TITLE_COLOR: Color = Color::LightBlue;
 const MENU_LOGO_GAP_HEIGHT: u16 = 1;
 const MENU_TITLE_BLOCK_GAP_HEIGHT: u16 = 3;
+const RESET_BUTTON_LABEL: &str = " 成績をリセットする ";
+const RESET_YES_LABEL: &str = " Yes ";
+const RESET_NO_LABEL: &str = " No ";
 
 pub fn render(app: &mut App, frame: &mut Frame) {
     app.update_terminal_size(frame.area().width, frame.area().height);
@@ -230,15 +233,86 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(3),
+            Constraint::Length(4),
         ])
         .split(frame.area());
     let [header_area, body_area, status_area] = layout.as_ref() else {
         return;
     };
     render_header(app, frame, *header_area);
-    reports::render_unified_report(frame, *body_area, &app.stats, &mut app.report_scroll);
+    reports::render_unified_report(
+        frame,
+        *body_area,
+        &app.stats,
+        &mut app.report_scroll,
+        &mut app.weekly_report_scroll,
+    );
     render_status_bar(app, frame, *status_area);
+    render_reset_button(
+        frame,
+        report_reset_button(frame.area()),
+        RESET_BUTTON_LABEL,
+        false,
+    );
+
+    if let Some(choice) = app.report_reset_choice {
+        render_report_reset_dialog(frame, choice);
+    }
+}
+
+pub fn report_reset_button(area: Rect) -> Rect {
+    let width = u16::try_from(Line::from(RESET_BUTTON_LABEL).width()).unwrap_or(u16::MAX);
+    let width = width.min(area.width);
+    area.intersection(Rect::new(
+        area.right() - width,
+        area.bottom().saturating_sub(1),
+        width,
+        1,
+    ))
+}
+
+fn report_reset_dialog_area(area: Rect) -> Rect {
+    area.centered(Constraint::Length(44), Constraint::Length(6))
+}
+
+pub fn report_reset_dialog_buttons(area: Rect) -> (Rect, Rect) {
+    let inner = report_reset_dialog_area(area).inner(Margin::new(1, 1));
+    let row = Rect::new(inner.x, inner.y.saturating_add(2), inner.width, 1).intersection(inner);
+    let buttons = row.centered_horizontally(Constraint::Length(11));
+    if buttons.width < 11 || buttons.height == 0 {
+        return (Rect::default(), Rect::default());
+    }
+
+    (
+        Rect::new(buttons.x, buttons.y, 5, 1),
+        Rect::new(buttons.x + 7, buttons.y, 4, 1),
+    )
+}
+
+fn render_report_reset_dialog(frame: &mut Frame, choice: ResetChoice) {
+    let area = report_reset_dialog_area(frame.area());
+    prepare_overlay(frame, area);
+    let dialog = Paragraph::new("成績と履歴を削除しますか？")
+        .alignment(Alignment::Center)
+        .block(Block::bordered().title(" 成績のリセット "));
+    frame.render_widget(dialog, area);
+
+    let (yes, no) = report_reset_dialog_buttons(frame.area());
+    render_reset_button(
+        frame,
+        yes,
+        RESET_YES_LABEL,
+        matches!(choice, ResetChoice::Yes),
+    );
+    render_reset_button(frame, no, RESET_NO_LABEL, matches!(choice, ResetChoice::No));
+}
+
+fn render_reset_button(frame: &mut Frame, area: Rect, label: &str, focused: bool) {
+    let mut style = Style::new().reversed();
+    if focused {
+        style = style.underlined();
+    }
+    frame.render_widget(Line::styled(label, style), area);
 }
 
 fn render_menu_view(app: &App, frame: &mut Frame) {

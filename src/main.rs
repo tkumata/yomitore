@@ -50,9 +50,16 @@ async fn main() -> Result<(), AppError> {
             "設定を読み込めませんでした。config.toml を確認してください。".to_string();
     }
     let mut tui = tui::init()?;
-    let restore_guard = DropGuard::new((), tui::restore_on_drop);
+    let mut restore_guard = DropGuard::new(false, tui::restore_on_drop);
 
     while !app.should_quit {
+        let report_open = app.view_mode == app::ViewMode::Report;
+        if report_open != *restore_guard {
+            // Restore mouse capture even if changing the terminal mode fails partway through.
+            *restore_guard = true;
+            tui::set_mouse_capture(report_open)?;
+            *restore_guard = report_open;
+        }
         tui.draw(|frame| ui::render(&mut app, frame))?;
 
         if let Some(action) = events::handle_events(&mut app)? {
@@ -64,13 +71,30 @@ async fn main() -> Result<(), AppError> {
                 AppAction::NextTraining => handle_next_training(&mut app, &mut tui).await?,
                 AppAction::SaveSettings => save_settings(&mut app, &http_client),
                 AppAction::RetrySave => save_pending_evaluation(&mut app),
+                AppAction::ResetStats => reset_stats(&mut app),
             }
         }
     }
 
-    DropGuard::dismiss(restore_guard);
-    tui::restore()?;
+    tui::restore(DropGuard::dismiss(restore_guard))?;
     Ok(())
+}
+
+fn reset_stats(app: &mut App) {
+    match stats_store::reset() {
+        Ok(stats) => {
+            app.stats = stats;
+            app.stats_load_error = None;
+            app.pending_evaluation = None;
+            app.clear_evaluation();
+            app.report_scroll = 0;
+            app.weekly_report_scroll = 0;
+            app.status_message = "成績をリセットしました。".to_string();
+        }
+        Err(error) => {
+            app.status_message = format!("成績をリセットできませんでした。({error})");
+        }
+    }
 }
 
 fn apply_key_state(app: &mut App, http_client: &reqwest::Client, keys: ApiKeys) {

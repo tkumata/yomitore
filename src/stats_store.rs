@@ -113,19 +113,59 @@ pub fn record(result: &TrainingResult) -> io::Result<TrainingStats> {
     record_at(&stats_path()?, result)
 }
 
+pub fn reset() -> io::Result<TrainingStats> {
+    reset_at(&stats_path()?)
+}
+
+fn linked_history_target(path: &Path) -> io::Result<Option<PathBuf>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_symlink() => path.canonicalize().map(Some),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn reset_at(path: &Path) -> io::Result<TrainingStats> {
+    let linked_target = linked_history_target(path)?;
+    let target = linked_target.as_deref().unwrap_or(path);
+    if linked_target.is_some() {
+        if !fs::symlink_metadata(target)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "成績履歴のリンク先は通常のファイルではありません。",
+            ));
+        }
+        parse_history::<TrainingStats<MigrationResult>>(&fs::read(target)?)?;
+    }
+    let _lock = prepare_history_write(target)?;
+    let stats = TrainingStats::default();
+    let empty_history = serde_json::to_vec_pretty(&stats)?;
+
+    remove_history_backup(target)?;
+    if linked_target.is_some()
+        && !path
+            .with_added_extension("pre-v3")
+            .canonicalize()
+            .is_ok_and(|backup| backup == target)
+    {
+        remove_history_backup(path)?;
+    }
+    write_history(target, &empty_history, WriteMode::Replace)?;
+    Ok(stats)
+}
+
+fn remove_history_backup(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path.with_added_extension("pre-v3")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 fn record_at(path: &Path, result: &TrainingResult) -> io::Result<TrainingStats> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_symlink() => Some(path.canonicalize()?),
-        Ok(_) => None,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
+    let target = linked_history_target(path)?;
     let path = target.as_deref().unwrap_or(path);
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("成績履歴の保存先が不正です。"))?;
-    fs::create_dir_all(parent)?;
-    let _lock = lock_history(path)?;
+    let _lock = prepare_history_write(path)?;
 
     let mut stats = read_current(path)?;
     let now = Timestamp::now();
@@ -137,6 +177,14 @@ fn record_at(path: &Path, result: &TrainingResult) -> io::Result<TrainingStats> 
         WriteMode::Replace,
     )?;
     Ok(stats)
+}
+
+fn prepare_history_write(path: &Path) -> io::Result<File> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("成績履歴の保存先が不正です。"))?;
+    fs::create_dir_all(parent)?;
+    lock_history(path)
 }
 
 fn lock_history(path: &Path) -> io::Result<File> {
@@ -234,6 +282,89 @@ mod tests {
 
     fn record_score(path: &Path) -> io::Result<TrainingStats> {
         record_at(path, &evaluated_at(Timestamp::now()))
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn reset_clears_saved_results_and_backup_and_allows_recording_again() -> io::Result<()> {
+        let dir = temp_dir()?;
+        let path = dir.join("stats.json");
+        let backup = path.with_added_extension("pre-v3");
+        let config = dir.join("config.toml");
+        fs::write(&config, b"settings")?;
+        for _ in 0..5 {
+            record_score(&path)?;
+        }
+        fs::copy(&path, &backup)?;
+        let before = load_now(&path)?;
+        assert_eq!(before.results.len(), 5);
+        assert!(!before.badges.is_empty());
+        assert_eq!(before.buddy.level, 2);
+
+        let empty = reset_at(&path)?;
+        assert!(empty.results.is_empty());
+        let reloaded = load_now(&path)?;
+        assert!(reloaded.results.is_empty());
+        assert!(reloaded.badges.is_empty());
+        assert_eq!(reloaded.current_streak, 0);
+        assert_eq!(reloaded.buddy.level, 1);
+        assert_eq!(reloaded.buddy.exp, 0);
+        assert_eq!(reloaded.last_training_date, None);
+        assert_eq!(reloaded.badges_reset_at, None);
+        assert!(!backup.exists());
+        assert_eq!(fs::read(&config)?, b"settings");
+        reset_at(&path)?;
+        assert_eq!(record_score(&path)?.results.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn reset_keeps_current_history_when_backup_removal_fails() -> io::Result<()> {
+        let dir = temp_dir()?;
+        let path = dir.join("stats.json");
+        let backup = path.with_added_extension("pre-v3");
+        record_score(&path)?;
+        let before = fs::read(&path)?;
+        fs::create_dir(&backup)?;
+        assert!(reset_at(&path).is_err());
+        assert_eq!(fs::read(&path)?, before);
+        assert!(backup.is_dir());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn reset_only_follows_links_to_recognized_history() -> io::Result<()> {
+        let dir = temp_dir()?;
+        let path = dir.join("stats.json");
+        let config = dir.join("config.toml");
+        fs::write(&config, b"settings")?;
+        std::os::unix::fs::symlink(&config, &path)?;
+        assert!(reset_at(&path).is_err_and(|error| error.kind() == io::ErrorKind::InvalidData));
+        assert_eq!(fs::read(&config)?, b"settings");
+        assert!(!config.with_added_extension("lock").exists());
+
+        fs::remove_file(&path)?;
+        let target = dir.join("linked-history.json");
+        record_score(&target)?;
+        fs::copy(&target, target.with_added_extension("pre-v3"))?;
+        std::os::unix::fs::symlink(&target, &path)?;
+        reset_at(&path)?;
+        assert!(fs::symlink_metadata(&path)?.is_symlink());
+        assert!(load_now(&path)?.results.is_empty());
+        assert!(!target.with_added_extension("pre-v3").exists());
+        Ok(())
     }
 
     #[test]
@@ -473,7 +604,7 @@ mod tests {
                 .map(|counts| (counts.correct, counts.incorrect, counts.review)),
             Some((3, 1, 1))
         );
-        let weekly = loaded.get_weekly_stats(1, now);
+        let weekly = loaded.get_weekly_stats(1, Timestamp::now());
         assert_eq!(
             weekly.first().map(|week| (
                 week.counts.correct,

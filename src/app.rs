@@ -13,6 +13,12 @@ pub enum ViewMode {
     Settings,
 }
 
+#[derive(Clone, Copy)]
+pub enum ResetChoice {
+    Yes,
+    No,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum SettingsFocus {
     Groq,
@@ -85,6 +91,8 @@ pub struct App {
     pub diagnosis_mode: bool,
     pub help_scroll: Option<u16>,
     pub report_scroll: u16,
+    pub weekly_report_scroll: u16,
+    pub report_reset_choice: Option<ResetChoice>,
     pub should_quit: bool,
     pub evaluation_outcome: Option<Outcome>,
     pub show_evaluation_overlay: bool,
@@ -114,6 +122,8 @@ impl Default for App {
             diagnosis_mode: false,
             help_scroll: None,
             report_scroll: 0,
+            weekly_report_scroll: 0,
+            report_reset_choice: None,
             should_quit: false,
             evaluation_outcome: None,
             show_evaluation_overlay: false,
@@ -169,6 +179,8 @@ impl App {
         self.view_mode = ViewMode::Report;
         self.status_message = STATUS_REPORT.to_string();
         self.report_scroll = 0;
+        self.weekly_report_scroll = 0;
+        self.report_reset_choice = None;
     }
 
     pub fn enter_settings_view(&mut self, groq_from_env: bool) {
@@ -255,15 +267,19 @@ impl App {
         self.status_message = STATUS_RUNTIME_ERROR.to_string();
     }
 
-    pub fn prepare_next_training(&mut self) {
+    pub fn clear_evaluation(&mut self) {
         self.show_evaluation_overlay = false;
         self.evaluation_text.clear();
         self.evaluation_outcome = None;
+        self.evaluation_overlay_scroll = 0;
+    }
+
+    pub fn prepare_next_training(&mut self) {
+        self.clear_evaluation();
         let clipboard = self.summary_input.yank_text();
         self.summary_input = Self::new_summary_input();
         self.summary_input.set_yank_text(clipboard);
         self.original_text_scroll = 0;
-        self.evaluation_overlay_scroll = 0;
         self.begin_training_generation(true);
     }
 
