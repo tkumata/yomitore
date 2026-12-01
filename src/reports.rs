@@ -10,7 +10,8 @@ use ratatui::{
 use std::collections::HashMap;
 
 const DAILY_REPORT_MONTHS: i32 = 12;
-const WEEKS_TO_SHOW: usize = 4;
+const WEEKS_TO_SHOW: usize = 8;
+const BUDDY_EXP_BAR_WIDTH: u32 = 10;
 const MAX_BADGES_DISPLAY: usize = 20;
 const HEATMAP_CELL: &str = "■";
 const HEATMAP_REVIEW_COLOR: Color = Color::Cyan;
@@ -119,7 +120,10 @@ fn render_evaluation_summary(
             format!("採点済みトレーニング・{}回", reading.count),
             Style::default().fg(Color::Cyan).bold(),
         )),
-        Line::from("平均 / 中央値"),
+        Line::default(),
+        Line::from("┌────────────┬───────┬───────┬────────┐"),
+        Line::from("│ 項目       │  満点 │  平均 │ 中央値 │"),
+        Line::from("├────────────┼───────┼───────┼────────┤"),
     ];
     let labels = SCORE_LABELS
         .into_iter()
@@ -127,12 +131,14 @@ fn render_evaluation_summary(
         .chain([("総合得点", 100)]);
     for ((label, max_score), score) in labels.zip(reading.scores) {
         if let Some(score) = score {
+            let padding = 10 - Span::raw(label).width();
             lines.push(Line::from(format!(
-                "{label}（{max_score}点満点） {:.1} / {:.1}",
-                score.average, score.median
+                "│ {label}{:padding$} │ {max_score:>5} │ {:>5.1} │ {:>6.1} │",
+                "", score.average, score.median
             )));
         }
     }
+    lines.push(Line::from("└────────────┴───────┴───────┴────────┘"));
     lines
 }
 
@@ -140,7 +146,8 @@ pub fn render_unified_report(
     frame: &mut Frame,
     area: Rect,
     stats: &TrainingStats,
-    scroll: &mut u16,
+    daily_scroll: &mut u16,
+    weekly_scroll: &mut u16,
 ) {
     let now = Timestamp::now();
     let zone = TimeZone::system();
@@ -166,12 +173,8 @@ pub fn render_unified_report(
         return;
     };
 
-    let badge_block = Block::default().title("バッジ").borders(Borders::ALL);
-    let badge_inner = badge_block.inner(*badge_area);
-    frame.render_widget(badge_block, *badge_area);
     let badge_content = Text::from(render_badge_section(stats));
-    let badge_paragraph = Paragraph::new(badge_content);
-    frame.render_widget(badge_paragraph, badge_inner);
+    frame.render_widget(Paragraph::new(badge_content), *badge_area);
 
     let buddy_block = Block::default()
         .title(format!("バディ Lv.{}", stats.buddy.level))
@@ -181,7 +184,19 @@ pub fn render_unified_report(
 
     let buddy_ascii = get_buddy_ascii(stats.buddy.level);
     let required_exp = required_exp_for_level(stats.buddy.level);
-    let buddy_text = format!("{buddy_ascii}\n経験値: {}/{required_exp}", stats.buddy.exp);
+    let exp = stats.buddy.exp;
+    let filled = exp.min(required_exp) * BUDDY_EXP_BAR_WIDTH / required_exp;
+    let progress = "█".repeat(filled as usize);
+    let remaining = "░".repeat((BUDDY_EXP_BAR_WIDTH - filled) as usize);
+    let exp_text = format!("{exp}/{required_exp}");
+    let exp_bar = Line::from(format!("[{progress}{remaining}] {exp_text}"));
+    let exp_line = if exp_bar.width() <= usize::from(buddy_inner.width) {
+        exp_bar
+    } else {
+        Line::from(exp_text)
+    };
+    let mut buddy_text = Text::from(buddy_ascii);
+    buddy_text.lines.push(exp_line);
     let buddy_paragraph = Paragraph::new(buddy_text);
     frame.render_widget(buddy_paragraph, buddy_inner);
 
@@ -209,17 +224,27 @@ pub fn render_unified_report(
     let max_scroll = lines
         .len()
         .saturating_sub(usize::from(monthly_inner.height));
-    *scroll = (*scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
-    frame.render_widget(Paragraph::new(lines).scroll((*scroll, 0)), monthly_inner);
+    *daily_scroll = (*daily_scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    frame.render_widget(
+        Paragraph::new(lines).scroll((*daily_scroll, 0)),
+        monthly_inner,
+    );
 
     let weekly_stats = stats.get_weekly_stats(WEEKS_TO_SHOW, now);
-    let weekly_block = Block::default()
-        .title("週次 (過去4週)")
+    let mut weekly_block = Block::default()
+        .title(format!("週次 (過去{WEEKS_TO_SHOW}週)"))
         .borders(Borders::ALL);
     let weekly_inner = weekly_block.inner(*weekly_area);
-    frame.render_widget(weekly_block, *weekly_area);
     let chart = create_bar_chart_without_badges(&weekly_stats, usize::from(weekly_inner.width));
-    let paragraph = Paragraph::new(chart);
+    let max_scroll = chart
+        .height()
+        .saturating_sub(usize::from(weekly_inner.height));
+    *weekly_scroll = (*weekly_scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    if max_scroll > 0 {
+        weekly_block = weekly_block.title_bottom(Line::from(" Shift+↑/↓ ").right_aligned());
+    }
+    frame.render_widget(weekly_block, *weekly_area);
+    let paragraph = Paragraph::new(chart).scroll((*weekly_scroll, 0));
     frame.render_widget(paragraph, weekly_inner);
 }
 
@@ -275,6 +300,7 @@ fn create_heatmap_for_date(
         }
     }
 
+    lines.push(Line::default());
     lines.push(Line::from(vec![
         Span::styled(HEATMAP_CELL, Style::default().fg(Color::DarkGray)),
         Span::raw(" なし  "),
@@ -301,36 +327,45 @@ fn create_heatmap_for_date(
 }
 
 fn create_bar_chart_without_badges(weekly_stats: &[WeeklyStats], width: usize) -> Text<'static> {
-    let mut lines = Vec::new();
-
-    let max_value = weekly_stats
-        .iter()
-        .map(|week| {
-            week.counts
-                .correct
-                .max(week.counts.incorrect)
-                .max(week.counts.review)
-        })
-        .max()
-        .unwrap_or(1);
-    let max_bar_width = width.saturating_sub(19);
+    let mut chart_rows = Vec::new();
     for week in weekly_stats {
         let rows = [
             (week.counts.correct, "合格", Color::Green),
             (week.counts.incorrect, "不合格", Color::Red),
             (week.counts.review, "要確認", Color::Yellow),
         ];
-        let week_label = format!("第{}週 ", week.week_number);
+        let week_label = format!("第{}週", week.week_number);
         for (index, (count, label, color)) in rows.into_iter().enumerate() {
-            let prefix = if index == 0 { &week_label } else { "       " };
-            let bars = calculate_bar_height(count, max_value, max_bar_width);
-            lines.push(Line::from(vec![
-                Span::raw(format!("{prefix}{label} {count} ")),
-                Span::styled(HEATMAP_CELL.repeat(bars), Style::default().fg(color)),
-            ]));
+            let prefix = if index == 0 { week_label.as_str() } else { "" };
+            let label_padding = 6 - Span::raw(label).width();
+            let prefix_width = Span::raw(&week_label).width() - Span::raw(prefix).width();
+            let caption = Span::raw(format!(
+                "{prefix}{:prefix_width$} {label}{:label_padding$} {count} ",
+                "", ""
+            ));
+            chart_rows.push((caption, count, color));
         }
     }
-    Text::from(lines)
+    let caption_width = chart_rows
+        .iter()
+        .map(|(label, _, _)| label.width())
+        .max()
+        .unwrap_or(0);
+    let max_count = chart_rows
+        .iter()
+        .map(|(_, count, _)| *count)
+        .max()
+        .unwrap_or(0);
+    let max_bar_width = width.saturating_sub(caption_width);
+    Text::from_iter(chart_rows.into_iter().map(|(mut caption, count, color)| {
+        let padding = caption_width - caption.width();
+        caption.content.to_mut().push_str(&" ".repeat(padding));
+        let bars = calculate_bar_width(count, max_count, max_bar_width);
+        Line::from(vec![
+            caption,
+            Span::styled(HEATMAP_CELL.repeat(bars), Style::default().fg(color)),
+        ])
+    }))
 }
 
 fn get_heatmap_cell_style(stats: &DailyStats) -> Style {
@@ -362,7 +397,7 @@ fn get_heatmap_cell_style(stats: &DailyStats) -> Style {
     Style::default().fg(color)
 }
 
-fn calculate_bar_height(value: usize, max_value: usize, max_len: usize) -> usize {
+fn calculate_bar_width(value: usize, max_value: usize, max_len: usize) -> usize {
     if max_value == 0 {
         return 0;
     }
@@ -380,9 +415,9 @@ mod tests {
             WeeklyStats {
                 week_number: 1,
                 counts: DailyStats {
-                    correct: 3,
-                    incorrect: 2,
-                    review: 1,
+                    correct: 12,
+                    incorrect: 8,
+                    review: 4,
                 },
             },
             WeeklyStats {
@@ -390,25 +425,29 @@ mod tests {
                 counts: DailyStats::default(),
             },
         ];
-        let chart = create_bar_chart_without_badges(&weeks, 22);
-        let bars: Vec<_> = chart
-            .lines
-            .iter()
-            .filter_map(|line| line.spans.get(1))
-            .map(|span| (span.content.as_ref(), span.style.fg))
-            .collect();
+        for (width, scale) in [(19, 1), (22, 2)] {
+            let chart = create_bar_chart_without_badges(&weeks, width);
+            let bars: Vec<_> = chart
+                .lines
+                .iter()
+                .filter_map(|line| line.spans.get(1))
+                .map(|span| (span.content.as_ref(), span.style.fg))
+                .collect();
 
-        assert_eq!(
-            bars,
-            [
-                ("■■■", Some(Color::Green)),
-                ("■■", Some(Color::Red)),
-                ("■", Some(Color::Yellow)),
-                ("", Some(Color::Green)),
-                ("", Some(Color::Red)),
-                ("", Some(Color::Yellow)),
-            ]
-        );
+            assert_eq!(chart.lines.first().map(Line::width), Some(width));
+            let filled = ["■■■".repeat(scale), "■■".repeat(scale), "■".repeat(scale)];
+            assert_eq!(
+                bars,
+                [
+                    (filled[0].as_str(), Some(Color::Green)),
+                    (filled[1].as_str(), Some(Color::Red)),
+                    (filled[2].as_str(), Some(Color::Yellow)),
+                    ("", Some(Color::Green)),
+                    ("", Some(Color::Red)),
+                    ("", Some(Color::Yellow)),
+                ]
+            );
+        }
     }
 
     fn date(year: i16, month: i8, day: i8) -> Result<Date, String> {
@@ -433,6 +472,21 @@ mod tests {
             .iter()
             .filter(|cell| cell.symbol() == "■" && cell.fg == Color::Cyan)
             .count()
+    }
+
+    fn rendered_text(buffer: &ratatui::buffer::Buffer, width: usize) -> String {
+        buffer
+            .content()
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| {
+                row.iter()
+                    .take(width)
+                    .map(Cell::symbol)
+                    .collect::<String>()
+                    .replace(' ', "")
+                    + "\n"
+            })
+            .collect()
     }
 
     #[test]
@@ -469,72 +523,143 @@ mod tests {
             ));
         }
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
-        let rendered_text = |buffer: &ratatui::buffer::Buffer| -> String {
-            buffer
-                .content()
-                .chunks(usize::from(buffer.area.width))
-                .map(|row| {
-                    row.iter()
-                        .map(Cell::symbol)
-                        .collect::<String>()
-                        .replace(' ', "")
-                        + "\n"
-                })
-                .collect()
-        };
         let mut scroll = 0;
-        let completed = terminal
-            .draw(|frame| render_unified_report(frame, frame.area(), &stats, &mut scroll))?;
+        let mut weekly_scroll = u16::MAX;
+        let completed = terminal.draw(|frame| {
+            render_unified_report(frame, frame.area(), &stats, &mut scroll, &mut weekly_scroll);
+        })?;
         assert_eq!(
             cyan_heatmap_cells(completed.buffer),
             3,
             "the heatmap should include the two in-range records and the legend"
         );
-        let rendered = rendered_text(completed.buffer);
+        let rendered = rendered_text(completed.buffer, 100);
         for expected in [
             "日次(過去12か月)",
-            "週次(過去4週)",
+            "週次(過去8週)",
             "↑/↓・k/j",
             "要確認1",
             "第4週",
+            "[░░░░░░░░░░]0/5",
         ] {
             assert!(
                 rendered.contains(expected),
                 "missing {expected}\n{rendered}"
             );
         }
-        let monthly_rows: Vec<_> = rendered
+        let monthly = rendered_text(completed.buffer, 60);
+        let monthly_rows: Vec<_> = monthly
             .lines()
-            .filter_map(|line| line.split('│').nth(1))
+            .filter_map(|line| line.strip_prefix('│')?.strip_suffix('│'))
             .collect();
         assert!(
-            monthly_rows.windows(8).any(|rows| matches!(rows, [
+            monthly_rows.windows(12).any(|rows| matches!(rows, [
             "採点済みトレーニング・2回",
-            "平均/中央値",
-            "明示情報（4点満点）3.5/3.5",
-            "全体の意味（4点満点）4.0/4.0",
-            "関係・推論（4点満点）4.0/4.0",
-            "総合得点（100点満点）96.0/96.0",
+            "",
+            "┌────────────┬───────┬───────┬────────┐",
+            "│項目│満点│平均│中央値│",
+            "├────────────┼───────┼───────┼────────┤",
+            "│明示情報│4│3.5│3.5│",
+            "│全体の意味│4│4.0│4.0│",
+            "│関係・推論│4│4.0│4.0│",
+            "│総合得点│100│96.0│96.0│",
+            "└────────────┴───────┴───────┴────────┘",
             "",
             heatmap_row,
         ] if heatmap_row.starts_with('日'))),
             "{rendered}"
         );
-        assert_eq!(rendered.matches("要確認0").count(), 3);
+        assert!(monthly_rows.windows(3).any(|rows| matches!(rows, [
+            saturday, "", legend
+        ] if saturday.starts_with('土') && legend.starts_with("■なし"))));
         let mut terminal = Terminal::new(TestBackend::new(80, 17))?;
         scroll = u16::MAX;
-        let completed = terminal
-            .draw(|frame| render_unified_report(frame, frame.area(), &stats, &mut scroll))?;
+        let completed = terminal.draw(|frame| {
+            render_unified_report(frame, frame.area(), &stats, &mut scroll, &mut weekly_scroll);
+        })?;
         assert!(scroll > 0 && scroll < u16::MAX);
         assert_eq!(
             cyan_heatmap_cells(completed.buffer),
             2,
             "the wrapped heatmap should show today's record and the legend at the bottom"
         );
-        let rendered = rendered_text(completed.buffer);
+        let rendered = rendered_text(completed.buffer, 80);
         assert!(rendered.contains("■要確認"), "{rendered}");
         assert!(rendered.contains("バディLv.1"), "{rendered}");
-        assert!(rendered.contains("経験値:0/5"), "{rendered}");
+        assert!(rendered.contains("│0/5│"), "{rendered}");
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn report_scrolls_weekly_history_independently_at_minimum_size()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::models::{Badge, BadgeType};
+
+        let mut app = crate::app::App::default();
+        app.stats.buddy.level = 2;
+        app.stats.buddy.exp = 5;
+        app.stats.badges = [
+            BadgeType::ConsecutiveStreak(5),
+            BadgeType::CumulativeMilestone(5),
+        ]
+        .into_iter()
+        .map(|badge_type| Badge {
+            badge_type,
+            earned_at: Timestamp::now(),
+        })
+        .collect();
+        app.enter_report_view();
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+        let first = terminal
+            .draw(|frame| crate::ui::render(&mut app, frame))?
+            .buffer
+            .clone();
+        let initial = rendered_text(&first, 100);
+        for expected in [
+            "[█████░░░░░]5/10",
+            "連続正解:",
+            "累積正解:",
+            "評価スコアなし",
+            "第1週",
+            "Shift+↑/↓",
+        ] {
+            assert!(initial.contains(expected), "missing {expected}");
+        }
+        assert!(!initial.contains("バッジ"));
+        assert!(!initial.contains("第8週"));
+        assert!(
+            first
+                .content()
+                .chunks(100)
+                .skip(2)
+                .take(6)
+                .flat_map(|row| row.iter().take(80))
+                .all(|cell| !["┌", "┐", "└", "┘", "─", "│"].contains(&cell.symbol()))
+        );
+
+        app.weekly_report_scroll = u16::MAX;
+        let last = terminal
+            .draw(|frame| crate::ui::render(&mut app, frame))?
+            .buffer;
+        assert!(rendered_text(last, 100).contains("第8週"));
+        assert!(app.weekly_report_scroll > 0 && app.weekly_report_scroll < u16::MAX);
+        for (before, after) in first.content().chunks(100).zip(last.content().chunks(100)) {
+            assert_eq!(before.get(..60), after.get(..60));
+        }
+
+        let mut tall = Terminal::new(TestBackend::new(100, 40))?;
+        let full = rendered_text(
+            tall.draw(|frame| crate::ui::render(&mut app, frame))?
+                .buffer,
+            100,
+        );
+        assert!(full.contains("第1週") && full.contains("第8週"));
+        assert_eq!(app.weekly_report_scroll, 0);
         Ok(())
     }
 

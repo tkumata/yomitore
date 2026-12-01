@@ -85,6 +85,7 @@ pub struct App {
     pub diagnosis_mode: bool,
     pub help_scroll: Option<u16>,
     pub report_scroll: u16,
+    pub weekly_report_scroll: u16,
     pub should_quit: bool,
     pub evaluation_outcome: Option<Outcome>,
     pub show_evaluation_overlay: bool,
@@ -114,6 +115,7 @@ impl Default for App {
             diagnosis_mode: false,
             help_scroll: None,
             report_scroll: 0,
+            weekly_report_scroll: 0,
             should_quit: false,
             evaluation_outcome: None,
             show_evaluation_overlay: false,
@@ -169,6 +171,7 @@ impl App {
         self.view_mode = ViewMode::Report;
         self.status_message = STATUS_REPORT.to_string();
         self.report_scroll = 0;
+        self.weekly_report_scroll = 0;
     }
 
     pub fn enter_settings_view(&mut self, groq_from_env: bool) {

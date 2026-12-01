@@ -473,7 +473,7 @@ mod tests {
                 .map(|counts| (counts.correct, counts.incorrect, counts.review)),
             Some((3, 1, 1))
         );
-        let weekly = loaded.get_weekly_stats(1, now);
+        let weekly = loaded.get_weekly_stats(1, Timestamp::now());
         assert_eq!(
             weekly.first().map(|week| (
                 week.counts.correct,

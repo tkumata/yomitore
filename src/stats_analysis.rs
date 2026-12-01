@@ -4,6 +4,10 @@ use crate::models::{
 };
 use jiff::{SignedDuration, Span, Timestamp, civil::Date, tz::TimeZone};
 use std::collections::HashMap;
+use std::ops::{
+    Bound::{Excluded, Included},
+    RangeBounds,
+};
 
 const HOURS_PER_WEEK: i64 = 168;
 
@@ -31,13 +35,18 @@ pub fn calculate_weekly_stats(
     now: Timestamp,
 ) -> Vec<WeeklyStats> {
     Vec::from_fn(weeks, |week| {
-        let offset = i64::try_from(weeks - week - 1).unwrap_or(i64::MAX);
+        let offset = i64::try_from(weeks - week).unwrap_or(i64::MAX);
         let week_start = now - SignedDuration::from_hours(offset.saturating_mul(HOURS_PER_WEEK));
         let week_end = week_start + SignedDuration::from_hours(HOURS_PER_WEEK);
+        let end_bound = if week_end == now {
+            Included(week_end)
+        } else {
+            Excluded(week_end)
+        };
 
         WeeklyStats {
             week_number: week + 1,
-            counts: count_results_in_range(results, week_start, week_end),
+            counts: count_results_in_range(results, (Included(week_start), end_bound)),
         }
     })
 }
@@ -116,12 +125,11 @@ fn initialize_daily_stats(days: usize, today: Date) -> HashMap<Date, DailyStats>
 
 fn count_results_in_range(
     results: &[TrainingResult],
-    start: Timestamp,
-    end: Timestamp,
+    range: impl RangeBounds<Timestamp>,
 ) -> DailyStats {
     let mut counts = DailyStats::default();
     for result in results {
-        if result.timestamp >= start && result.timestamp < end {
+        if range.contains(&result.timestamp) {
             counts.record(result.outcome());
         }
     }

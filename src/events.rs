@@ -408,6 +408,12 @@ fn summary_row_end(input: &TextArea<'_>, home: bool) -> CursorMove {
 
 fn handle_report_events(app: &mut App, key: event::KeyEvent) {
     match key.code {
+        KeyCode::Down if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.weekly_report_scroll = app.weekly_report_scroll.saturating_add(1);
+        }
+        KeyCode::Up if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            app.weekly_report_scroll = app.weekly_report_scroll.saturating_sub(1);
+        }
         KeyCode::Down | KeyCode::Char('j') => {
             app.report_scroll = app.report_scroll.saturating_add(1);
         }
@@ -565,10 +571,18 @@ mod tests {
         handle_report_events(&mut app, key(KeyCode::Down));
         handle_report_events(&mut app, key(KeyCode::Char('k')));
         assert_eq!(app.report_scroll, 1);
+        assert_eq!(app.weekly_report_scroll, 0);
+        let shifted = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+        handle_report_events(&mut app, shifted(KeyCode::Down));
+        handle_report_events(&mut app, shifted(KeyCode::Down));
+        handle_report_events(&mut app, shifted(KeyCode::Up));
+        assert_eq!(app.weekly_report_scroll, 1);
+        assert_eq!(app.report_scroll, 1);
         handle_report_events(&mut app, key(KeyCode::Char('r')));
         handle_menu_events(&mut app, key(KeyCode::Char('r')));
         assert!(matches!(app.view_mode, ViewMode::Report));
         assert_eq!(app.report_scroll, 0);
+        assert_eq!(app.weekly_report_scroll, 0);
     }
 
     #[test]

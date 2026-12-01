@@ -424,13 +424,28 @@ mod tests {
         stats.results.push(migrated_result(last_week, false));
         stats.results.push(migrated_result(last_week, false));
 
-        let weekly_stats = calculate_weekly_stats(&stats.results, 4, now);
+        let oldest_week = now - SignedDuration::from_hours(8 * 168);
+        stats.results.push(migrated_result(oldest_week, true));
+
+        let weekly_stats = calculate_weekly_stats(&stats.results, 8, now);
 
         let counts: Vec<_> = weekly_stats
             .iter()
             .map(|week| (week.week_number, week.counts.correct, week.counts.incorrect))
             .collect();
-        assert_eq!(counts, [(1, 0, 0), (2, 0, 0), (3, 0, 2), (4, 1, 0)]);
+        assert_eq!(
+            counts,
+            [
+                (1, 1, 0),
+                (2, 0, 0),
+                (3, 0, 0),
+                (4, 0, 0),
+                (5, 0, 0),
+                (6, 0, 0),
+                (7, 0, 0),
+                (8, 1, 2)
+            ]
+        );
     }
 
     #[test]
@@ -441,21 +456,22 @@ mod tests {
     }
 
     #[test]
-    fn weekly_stats_include_start_and_exclude_end_across_daylight_saving() {
-        let (Ok(now), Ok(start), Ok(end)) = (
+    fn weekly_stats_cover_past_weeks_across_daylight_saving() {
+        let (Ok(now), Ok(boundary), Ok(start)) = (
             "2026-03-11T12:00:00-04:00".parse::<Timestamp>(),
             "2026-03-04T11:00:00-05:00".parse::<Timestamp>(),
-            "2026-03-18T12:00:00-04:00".parse::<Timestamp>(),
+            "2026-02-25T11:00:00-05:00".parse::<Timestamp>(),
         ) else {
             unreachable!("invalid timestamp fixtures");
         };
         let results = [
             (start - SignedDuration::from_nanos(1), false),
             (start, true),
+            (boundary - SignedDuration::from_nanos(1), false),
+            (boundary, true),
             (now - SignedDuration::from_nanos(1), false),
             (now, false),
-            (end - SignedDuration::from_nanos(1), true),
-            (end, false),
+            (now + SignedDuration::from_nanos(1), true),
         ]
         .map(|(timestamp, passed)| migrated_result(timestamp, passed));
 
@@ -463,7 +479,7 @@ mod tests {
             .iter()
             .map(|week| (week.week_number, week.counts.correct, week.counts.incorrect))
             .collect();
-        assert_eq!(counts, [(1, 1, 1), (2, 1, 1)]);
+        assert_eq!(counts, [(1, 1, 1), (2, 1, 2)]);
     }
 
     #[test]
