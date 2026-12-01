@@ -1,4 +1,5 @@
 use crossterm::{
+    event::{DisableMouseCapture, EnableMouseCapture},
     execute,
     terminal::{
         EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, size,
@@ -21,7 +22,7 @@ pub fn init() -> io::Result<Tui> {
         )));
     }
 
-    let restore_guard = DropGuard::new((), restore_on_drop);
+    let restore_guard = DropGuard::new(false, restore_on_drop);
     execute!(stdout(), EnterAlternateScreen)?;
     enable_raw_mode()?;
     let terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
@@ -29,15 +30,31 @@ pub fn init() -> io::Result<Tui> {
     Ok(terminal)
 }
 
-pub fn restore() -> io::Result<()> {
+pub fn set_mouse_capture(enabled: bool) -> io::Result<()> {
+    if enabled {
+        execute!(stdout(), EnableMouseCapture)
+    } else {
+        execute!(stdout(), DisableMouseCapture)
+    }
+}
+
+pub fn restore(mouse_capture: bool) -> io::Result<()> {
     restore_terminal(
-        || execute!(stdout(), LeaveAlternateScreen),
+        || {
+            let mouse = if mouse_capture {
+                set_mouse_capture(false)
+            } else {
+                Ok(())
+            };
+            let screen = execute!(stdout(), LeaveAlternateScreen);
+            mouse.and(screen)
+        },
         disable_raw_mode,
     )
 }
 
-pub fn restore_on_drop(_: ()) {
-    if let Err(error) = restore() {
+pub fn restore_on_drop(mouse_capture: bool) {
+    if let Err(error) = restore(mouse_capture) {
         // A failed error report must not cause another panic during unwinding.
         let _ = writeln!(io::stderr(), "ターミナルの復元に失敗しました: {error}");
     }
