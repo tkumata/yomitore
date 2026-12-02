@@ -11,8 +11,8 @@ use std::mem::DropGuard;
 
 pub type Tui = Terminal<CrosstermBackend<Stdout>>;
 
-const MIN_WIDTH: u16 = 100;
-const MIN_HEIGHT: u16 = 30;
+pub const MIN_WIDTH: u16 = 120;
+pub const MIN_HEIGHT: u16 = 45;
 
 pub fn init() -> io::Result<Tui> {
     let (width, height) = size()?;

@@ -19,8 +19,7 @@ use crate::{
     config::ApiKeys,
     error::AppError,
     evaluation::{
-        JevEvaluation, Judgment, ParseEvaluationError, format_jev_evaluation_display,
-        parse_improvements, parse_jev_response,
+        JevEvaluation, Judgment, ParseEvaluationError, parse_improvements, parse_jev_response,
     },
     events::AppAction,
     models::{EvaluationScores, RecordedOutcome, TrainingResult},
@@ -211,8 +210,8 @@ async fn handle_evaluate(app: &mut App, tui: &mut tui::Tui) -> Result<(), AppErr
         Err(EvaluationFailure::Format(service, error)) => {
             app.fail_evaluation_format();
             if app.diagnosis_mode {
-                app.evaluation_text =
-                    format!("{}\n診断結果 {service} ／ {error}", app.evaluation_text);
+                app.evaluation_text
+                    .push_line(format!("診断結果 {service} ／ {error}"));
             }
         }
     }
@@ -270,7 +269,7 @@ fn finish_evaluation(
     let completed_at = Timestamp::now();
     let total_score = jev_result.total_score();
     let judgment = Judgment::from_scores(total_score, jev_result.critical_error);
-    let display = format_jev_evaluation_display(&jev_result, total_score, judgment, &improvements);
+    let display = ui::format_evaluation_display(&jev_result, total_score, judgment, &improvements);
     app.finish_evaluation(display, judgment.outcome());
     (!app.diagnosis_mode && app.stats_load_error.is_none()).then(|| {
         TrainingResult::new(
@@ -327,7 +326,7 @@ mod tests {
             };
             let scores = finish_evaluation(&mut app, jev_result.clone(), improvements.clone());
             assert!(app.show_evaluation_overlay);
-            assert!(app.evaluation_text.contains("総合得点"));
+            assert!(app.evaluation_text.to_string().contains("総合得点"));
             assert_eq!(scores.is_none(), diagnosis_mode);
         }
     }

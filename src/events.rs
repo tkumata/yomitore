@@ -6,6 +6,7 @@ use ratatui::{
         self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     },
     layout::{Position, Rect},
+    text::Text,
     widgets::{Paragraph, Wrap},
 };
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
@@ -503,7 +504,7 @@ fn handle_normal_mode_events(app: &mut App, key: event::KeyEvent) -> Option<AppA
             }
         }
         KeyCode::Char('e') => {
-            if !app.evaluation_text.is_empty() {
+            if !app.evaluation_text.lines.is_empty() {
                 app.show_evaluation_overlay.toggle();
                 if app.show_evaluation_overlay {
                     app.evaluation_overlay_scroll = 0;
@@ -558,11 +559,11 @@ fn handle_normal_mode_events(app: &mut App, key: event::KeyEvent) -> Option<AppA
     None
 }
 
-fn calculate_max_scroll(text: &str, visible_height: u16, visible_width: u16) -> u16 {
+fn calculate_max_scroll(text: &Text<'_>, visible_height: u16, visible_width: u16) -> u16 {
     if visible_width == 0 || visible_height == 0 {
         return 0;
     }
-    let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
+    let paragraph = Paragraph::new(text.clone()).wrap(Wrap { trim: false });
     let total_lines = u16::try_from(paragraph.line_count(visible_width)).unwrap_or(u16::MAX);
     total_lines.saturating_sub(visible_height)
 }
@@ -581,6 +582,7 @@ mod tests {
         backend::{Backend, TestBackend},
         crossterm::event::KeyEvent,
         style::Modifier,
+        text::Text,
     };
     use ratatui_textarea::TextArea;
 
@@ -589,7 +591,7 @@ mod tests {
         let mut app = App::default();
         app.begin_training_generation(false);
         app.apply_generated_text("原文".to_owned());
-        app.finish_evaluation("評価結果".to_owned(), crate::evaluation::Outcome::Pass);
+        app.finish_evaluation(Text::raw("評価結果"), crate::evaluation::Outcome::Pass);
         app.evaluation_overlay_scroll = 2;
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
@@ -641,7 +643,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let mut app = App::default();
         app.enter_report_view();
-        let area = Rect::new(0, 0, 100, 30);
+        let area = Rect::new(0, 0, 120, 45);
         let reset = ui::report_reset_button(area);
         let (yes, no) = ui::report_reset_dialog_buttons(area);
         let mouse = |target: Rect, kind| MouseEvent {
@@ -651,17 +653,19 @@ mod tests {
             modifiers: KeyModifiers::NONE,
         };
         let click = |target| mouse(target, MouseEventKind::Down(MouseButton::Left));
-        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+        let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))?;
 
         let report = terminal.draw(|frame| ui::render(&mut app, frame))?;
         assert_eq!(reset.right(), area.right());
-        assert_eq!(reset.bottom(), area.bottom());
+        assert_eq!(reset.y, area.bottom() - 5);
         assert!(
             report.buffer[(reset.x, reset.y)]
                 .modifier
                 .contains(Modifier::REVERSED)
         );
         assert!(handle_mouse_event(&mut app, click(yes)).is_none());
+        let previous_reset = Rect::new(reset.x, area.bottom() - 1, reset.width, 1);
+        assert!(handle_mouse_event(&mut app, click(previous_reset)).is_none());
         assert!(app.report_reset_choice.is_none());
 
         assert!(handle_mouse_event(&mut app, click(reset)).is_none());
@@ -972,19 +976,56 @@ mod tests {
 
     #[test]
     fn calculate_max_scroll_uses_inner_height_without_extra_border_adjustment() {
-        let text = "1\n2\n3\n4\n5";
-        assert_eq!(calculate_max_scroll(text, 3, 10), 2);
+        let text = Text::raw("1\n2\n3\n4\n5");
+        assert_eq!(calculate_max_scroll(&text, 3, 10), 2);
     }
 
     #[test]
     fn calculate_max_scroll_returns_zero_when_content_fits() {
-        let text = "1\n2\n3";
-        assert_eq!(calculate_max_scroll(text, 3, 10), 0);
+        let text = Text::raw("1\n2\n3");
+        assert_eq!(calculate_max_scroll(&text, 3, 10), 0);
     }
 
     #[test]
     fn calculate_max_scroll_returns_zero_for_zero_sized_viewport() {
-        assert_eq!(calculate_max_scroll("1\n2\n3", 0, 10), 0);
-        assert_eq!(calculate_max_scroll("1\n2\n3", 3, 0), 0);
+        let text = Text::raw("1\n2\n3");
+        assert_eq!(calculate_max_scroll(&text, 0, 10), 0);
+        assert_eq!(calculate_max_scroll(&text, 3, 0), 0);
+    }
+
+    #[test]
+    fn evaluation_scroll_reveals_the_last_feedback_after_the_added_blank_lines() {
+        let Ok(scores) =
+            crate::evaluation::parse_jev_response(&crate::evaluation::tests::response())
+        else {
+            unreachable!("invalid Jev response fixture");
+        };
+        let total = scores.total_score();
+        let judgment = crate::evaluation::Judgment::from_scores(total, scores.critical_error);
+        let feedback = ["日".repeat(1_400), "改善2".into(), "末尾".into()];
+        let mut app = App::default();
+        app.begin_training_generation(false);
+        let text = ui::format_evaluation_display(&scores, total, judgment, &feedback);
+        app.finish_evaluation(text, judgment.outcome());
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(120, 45));
+        let last_feedback_visible = |terminal: &Terminal<TestBackend>| {
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+                .replace(' ', "")
+                .contains("末尾")
+        };
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        assert!(!last_feedback_visible(&terminal));
+
+        for _ in 0..50 {
+            let _ = handle_key_event(&mut app, KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT));
+        }
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        assert!(last_feedback_visible(&terminal));
     }
 }

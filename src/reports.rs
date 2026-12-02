@@ -595,7 +595,7 @@ mod tests {
         clippy::panic_in_result_fn,
         reason = "Test assertions report the failed invariant"
     )]
-    fn report_scrolls_weekly_history_independently_at_minimum_size()
+    fn report_scrolls_weekly_history_independently_in_a_short_viewport()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::models::{Badge, BadgeType};
 

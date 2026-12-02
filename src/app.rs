@@ -1,7 +1,7 @@
 use crate::{api_client::ApiClient, evaluation::Outcome};
 use crate::{models::TrainingResult, stats::TrainingStats};
 use rand::RngExt;
-use ratatui::{layout::Rect, style::Style};
+use ratatui::{layout::Rect, style::Style, text::Text};
 use ratatui_textarea::{TextArea, WrapMode};
 
 #[derive(PartialEq, Clone, Copy)]
@@ -78,7 +78,7 @@ pub struct App {
     pub original_text: Option<String>,
     pub generation_error: Option<String>,
     pub original_text_scroll: u16,
-    pub evaluation_text: String,
+    pub evaluation_text: Text<'static>,
     pub status_message: String,
     pub summary_input: TextArea<'static>,
     pub evaluation_overlay_scroll: u16,
@@ -109,7 +109,7 @@ impl Default for App {
             original_text: None,
             generation_error: None,
             original_text_scroll: 0,
-            evaluation_text: String::new(),
+            evaluation_text: Text::default(),
             status_message: STATUS_MENU.to_string(),
             summary_input: Self::new_summary_input(),
             evaluation_overlay_scroll: 0,
@@ -127,8 +127,8 @@ impl Default for App {
             should_quit: false,
             evaluation_outcome: None,
             show_evaluation_overlay: false,
-            terminal_width: 100,
-            terminal_height: 30,
+            terminal_width: crate::tui::MIN_WIDTH,
+            terminal_height: crate::tui::MIN_HEIGHT,
             settings: SettingsState::default(),
         }
     }
@@ -243,7 +243,7 @@ impl App {
         self.status_message = STATUS_EVALUATING.to_string();
     }
 
-    pub fn finish_evaluation(&mut self, text: String, outcome: Outcome) {
+    pub fn finish_evaluation(&mut self, text: Text<'static>, outcome: Outcome) {
         self.evaluation_text = text;
         self.evaluation_outcome = Some(outcome);
         self.show_evaluation_overlay = true;
@@ -252,7 +252,7 @@ impl App {
     }
 
     pub fn fail_evaluation_format(&mut self) {
-        self.evaluation_text = STATUS_INVALID_EVALUATION.to_string();
+        self.evaluation_text = Text::raw(STATUS_INVALID_EVALUATION);
         self.evaluation_outcome = None;
         self.show_evaluation_overlay = true;
         self.evaluation_overlay_scroll = 0;
@@ -260,7 +260,7 @@ impl App {
     }
 
     pub fn fail_evaluation_request(&mut self, error: &dyn std::fmt::Display) {
-        self.evaluation_text = format!("エラー: {error}");
+        self.evaluation_text = Text::raw(format!("エラー: {error}"));
         self.evaluation_outcome = None;
         self.show_evaluation_overlay = true;
         self.evaluation_overlay_scroll = 0;
@@ -269,7 +269,7 @@ impl App {
 
     pub fn clear_evaluation(&mut self) {
         self.show_evaluation_overlay = false;
-        self.evaluation_text.clear();
+        self.evaluation_text.lines.clear();
         self.evaluation_outcome = None;
         self.evaluation_overlay_scroll = 0;
     }
