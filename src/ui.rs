@@ -1,12 +1,12 @@
 use crate::app::{App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, ViewMode};
-use crate::evaluation::Outcome;
+use crate::evaluation::{FEEDBACK_LABELS, JevEvaluation, Judgment, Outcome, SCORE_LABELS};
 use crate::help;
 use crate::reports;
 use ratatui::{
     buffer::CellWidth,
     prelude::*,
     style::Modifier,
-    text::{Line, Span},
+    text::{Line, Span, Text},
     widgets::{Block, Borders, Clear, Padding, Paragraph, Wrap},
 };
 
@@ -21,6 +21,8 @@ const MENU_TITLE_ART: [&str; 6] = [
 const MENU_TITLE_COLOR: Color = Color::LightBlue;
 const MENU_LOGO_GAP_HEIGHT: u16 = 1;
 const MENU_TITLE_BLOCK_GAP_HEIGHT: u16 = 3;
+const STATUS_BAR_HEIGHT: u16 = 3;
+const REPORT_FOOTER_HEIGHT: u16 = STATUS_BAR_HEIGHT + 2;
 const RESET_BUTTON_LABEL: &str = " 成績をリセットする ";
 const RESET_YES_LABEL: &str = " Yes ";
 const RESET_NO_LABEL: &str = " No ";
@@ -36,7 +38,12 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     }
 
     if let Some(scroll) = app.help_scroll {
-        render_help_overlay(frame, app.calculate_overlay_area(), scroll);
+        render_help_overlay(
+            frame,
+            app.calculate_overlay_area(),
+            scroll,
+            help::HELP_CONTENT,
+        );
     }
 }
 
@@ -46,7 +53,7 @@ fn render_training_view(app: &mut App, frame: &mut Frame) {
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(3),
+            Constraint::Length(STATUS_BAR_HEIGHT),
         ])
         .split(frame.area());
 
@@ -94,7 +101,7 @@ fn render_original_text(app: &mut App, frame: &mut Frame, area: Rect) {
         .as_deref()
         .or(app.generation_error.as_deref())
         .unwrap_or("原文を生成中...");
-    let lines = wrap_original_text(text, inner.width);
+    let lines = wrap_text_to_cells(text, inner.width);
     let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
     app.original_text_scroll = app
         .original_text_scroll
@@ -105,7 +112,7 @@ fn render_original_text(app: &mut App, frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, area);
 }
 
-fn wrap_original_text(text: &str, width: u16) -> Vec<Line<'static>> {
+fn wrap_text_to_cells(text: &str, width: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     // Ratatui 0.30.2 can wrap a wide grapheme across the pane border.
     for source_line in text.lines() {
@@ -172,6 +179,48 @@ fn prepare_overlay(frame: &mut Frame, area: Rect) {
     );
 }
 
+pub fn format_evaluation_display(
+    parsed: &JevEvaluation,
+    total_score: u8,
+    judgment: Judgment,
+    improvements: &[String; 3],
+) -> Text<'static> {
+    let score_color = match total_score {
+        0..=60 => Color::Red,
+        61..=80 => Color::Cyan,
+        _ => Color::Green,
+    };
+    let probability_color = if judgment == Judgment::CriticalError {
+        Color::Red
+    } else {
+        Color::White
+    };
+    let mut text = Text::from(vec![
+        Line::from(vec![
+            Span::raw("- 総合得点: "),
+            Span::styled(total_score.to_string(), Style::new().fg(score_color)),
+            Span::raw("点"),
+        ]),
+        Line::default(),
+        Line::raw(format!("- 評価: {}", judgment.label())),
+        Line::from(vec![
+            Span::raw("- 重大な読み違いの確率: "),
+            Span::styled(
+                parsed.critical_error.to_string(),
+                Style::new().fg(probability_color),
+            ),
+        ]),
+    ]);
+    for (label, score) in SCORE_LABELS.into_iter().zip(parsed.scores()) {
+        text.push_line(format!("- {label}: {score:.2} / 4"));
+    }
+    for (label, improvement) in FEEDBACK_LABELS.into_iter().zip(improvements) {
+        text.push_line(Line::default());
+        text.push_line(format!("- {label}: {improvement}"));
+    }
+    text
+}
+
 fn render_evaluation_overlay(app: &App, frame: &mut Frame) {
     let overlay_area = app.calculate_overlay_area();
     prepare_overlay(frame, overlay_area);
@@ -192,7 +241,7 @@ fn render_evaluation_overlay(app: &App, frame: &mut Frame) {
 
     frame.render_widget(block, overlay_area);
 
-    let paragraph = Paragraph::new(app.evaluation_text.as_str())
+    let paragraph = Paragraph::new(app.evaluation_text.clone())
         .wrap(Wrap { trim: false })
         .scroll((app.evaluation_overlay_scroll, 0))
         .style(Style::default().bg(Color::Black).fg(Color::White));
@@ -233,10 +282,11 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(4),
+            Constraint::Length(REPORT_FOOTER_HEIGHT - STATUS_BAR_HEIGHT),
+            Constraint::Length(STATUS_BAR_HEIGHT),
         ])
         .split(frame.area());
-    let [header_area, body_area, status_area] = layout.as_ref() else {
+    let [header_area, body_area, _, status_area] = layout.as_ref() else {
         return;
     };
     render_header(app, frame, *header_area);
@@ -265,7 +315,9 @@ pub fn report_reset_button(area: Rect) -> Rect {
     let width = width.min(area.width);
     area.intersection(Rect::new(
         area.right() - width,
-        area.bottom().saturating_sub(1),
+        area.bottom()
+            .saturating_sub(REPORT_FOOTER_HEIGHT)
+            .max(area.y),
         width,
         1,
     ))
@@ -321,7 +373,7 @@ fn render_menu_view(app: &App, frame: &mut Frame) {
         .constraints([
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(3),
+            Constraint::Length(STATUS_BAR_HEIGHT),
         ])
         .split(frame.area());
     let [header_area, body_area, status_area] = layout.as_ref() else {
@@ -469,9 +521,8 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16) {
+fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16, help_content: &str) {
     prepare_overlay(frame, area);
-    let help_content = help::HELP_CONTENT;
     let help_text = if help_content.is_empty() {
         "ヘルプファイルが見つかりません。\n\ndocs/HELP.md を作成してください。"
     } else {
@@ -483,12 +534,11 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16) {
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL);
 
-    let paragraph = Paragraph::new(help_text)
-        .block(block)
-        .wrap(Wrap { trim: false })
-        .scroll((scroll, 0));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
 
-    frame.render_widget(paragraph, area);
+    let lines = wrap_text_to_cells(help_text, inner.width);
+    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
 }
 
 fn build_menu_lines(selected_menu_item: usize, diagnosis_mode: bool) -> Vec<Line<'static>> {
@@ -544,7 +594,6 @@ fn build_menu_option_line(label: String, is_selected: bool) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evaluation::{Judgment, format_jev_evaluation_display};
     use ratatui::backend::TestBackend;
 
     #[test]
@@ -552,36 +601,153 @@ mod tests {
         clippy::panic_in_result_fn,
         reason = "Test assertions report the failed invariant"
     )]
-    fn evaluation_overlay_shows_each_outcome_with_a_distinct_label()
+    fn evaluation_overlay_colors_only_the_requested_numbers_and_separates_sections()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut scores =
             crate::evaluation::parse_jev_response(&crate::evaluation::tests::response())
                 .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
         let improvements = ["改善1".into(), "改善2".into(), "改善3".into()];
         let mut app = App::default();
-        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
-        let total = scores.total_score();
-        for (probability, expected, color) in [
-            (0.30, "優秀・合格", Color::Green),
-            (0.5, "要確認", Color::Yellow),
-            (0.70, "不合格（重大な読み違い", Color::Red),
+        let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
+        app.update_terminal_size(120, 45);
+        let inner = app.calculate_overlay_area().inner(Margin::new(1, 1));
+        let score_x = inner.x + u16::try_from(Line::raw("- 総合得点: ").width())?;
+        let probability_x = inner.x + u16::try_from(Line::raw("- 重大な読み違いの確率: ").width())?;
+        let critical = "不合格（重大な読み違い";
+        for (total, score_color, probability, expected, border_color) in [
+            (0, Color::Red, 0.30, "不合格", Color::Red),
+            (60, Color::Red, 0.69, "要確認", Color::Yellow),
+            (61, Color::Cyan, 0.7, critical, Color::Red),
+            (80, Color::Cyan, 0.71, critical, Color::Red),
+            (81, Color::Green, 0.30, "良好・合格", Color::Green),
+            (100, Color::Green, 0.30, "優秀・合格", Color::Green),
         ] {
             scores.critical_error = probability;
             let judgment = Judgment::from_scores(total, probability);
-            let display = format_jev_evaluation_display(&scores, total, judgment, &improvements);
-            assert!(display.contains("\n\n- 読み違い・確認できなかった点:"));
-            assert!(display.contains("\n\n- 原文の根拠・読み返す箇所:"));
+            let display = format_evaluation_display(&scores, total, judgment, &improvements);
+            let plain = display.to_string();
+            assert!(plain.contains("\n\n- 読み違い・確認できなかった点:"));
+            assert!(plain.contains("\n\n- 原文の根拠・読み返す箇所:"));
             app.finish_evaluation(display, judgment.outcome());
             let completed = terminal.draw(|frame| render_evaluation_overlay(&app, frame))?;
-            let cells = completed.buffer.content();
-            let rendered = cells
+            let buffer = completed.buffer;
+            let rendered = buffer
+                .content()
                 .iter()
                 .map(ratatui::buffer::Cell::symbol)
                 .collect::<String>()
                 .replace(' ', "");
             assert!(rendered.contains(expected));
             assert!(rendered.contains("確認できた理解"));
-            assert!(cells.iter().any(|cell| cell.fg == color));
+            assert_eq!(buffer[(inner.x - 1, inner.y)].fg, border_color);
+            assert_eq!(buffer[(inner.x + 2, inner.y)].fg, Color::White);
+            assert_eq!(buffer[(inner.x + 2, inner.y + 3)].fg, Color::White);
+            let score = total.to_string();
+            let probability_color = if probability >= 0.70 {
+                Color::Red
+            } else {
+                Color::White
+            };
+            for (value, x, y, color) in [
+                (score.as_str(), score_x, inner.y, score_color),
+                (
+                    &probability.to_string(),
+                    probability_x,
+                    inner.y + 3,
+                    probability_color,
+                ),
+            ] {
+                for (offset, digit) in (0..).zip(value.chars()) {
+                    let cell = &buffer[(x + offset, y)];
+                    assert_eq!(cell.symbol(), digit.to_string());
+                    assert_eq!(cell.fg, color);
+                }
+            }
+            let score_unit = &buffer[(score_x + u16::try_from(score.len())?, inner.y)];
+            assert_eq!(score_unit.symbol(), "点");
+            assert_eq!(score_unit.fg, Color::White);
+            for row in [inner.y + 1, inner.y + 7] {
+                assert!(
+                    (inner.x..inner.right()).all(|column| buffer[(column, row)].symbol() == " ")
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn help_keeps_wide_characters_inside_the_right_border() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for width in [120, 146] {
+            let mut terminal = Terminal::new(TestBackend::new(width, 45))?;
+            let area = App::calculate_overlay_area_for_size(width, 45);
+            let fixture = format!("{} を\n末尾", "a".repeat(usize::from(area.width - 4)));
+            for (text, scroll) in [
+                (help::HELP_CONTENT, 0),
+                (help::HELP_CONTENT, 8),
+                (&fixture, 0),
+            ] {
+                let buffer = terminal
+                    .draw(|frame| render_help_overlay(frame, area, scroll, text))?
+                    .buffer;
+                let edge = area.right() - 1;
+                for row in area.y + 1..area.bottom() - 1 {
+                    assert_eq!(buffer[(edge, row)].symbol(), "│");
+                    assert!(buffer[(edge - 1, row)].symbol().cell_width() <= 1);
+                }
+                if text == fixture {
+                    assert_eq!(buffer[(area.x + 1, area.y + 2)].symbol(), "を");
+                    assert_eq!(buffer[(area.x + 1, area.y + 3)].symbol(), "末");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn report_places_reset_below_the_panels_and_aligns_the_quit_hint()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (width, height) in [(120, 45), (146, 50)] {
+            let mut app = App::default();
+            let mut terminal = Terminal::new(TestBackend::new(width, height))?;
+            let quit = (
+                width - u16::try_from(Line::raw("q:終了 ").width())?,
+                height - 2,
+            );
+            let menu = terminal.draw(|frame| render(&mut app, frame))?;
+            assert_eq!(menu.buffer[quit].symbol(), "q");
+            let menu_hint = (quit.0..width)
+                .map(|column| menu.buffer[(column, quit.1)].symbol())
+                .collect::<String>();
+
+            app.enter_report_view();
+            let report = terminal.draw(|frame| render(&mut app, frame))?;
+            assert_eq!(
+                menu_hint,
+                (quit.0..width)
+                    .map(|column| report.buffer[(column, quit.1)].symbol())
+                    .collect::<String>()
+            );
+            let area = Rect::new(0, 0, width, height);
+            let reset = report_reset_button(area);
+            assert_eq!(reset.y, height - 5);
+            assert_eq!(reset.right(), width);
+            assert_eq!(report.buffer[(0, reset.y - 1)].symbol(), "└");
+            assert_eq!(report.buffer[(width - 1, reset.y - 1)].symbol(), "┘");
+            assert_eq!(report.buffer[(reset.x + 1, reset.y)].symbol(), "成");
+            assert!(
+                report.buffer[(reset.x + 1, reset.y)]
+                    .modifier
+                    .contains(Modifier::REVERSED)
+            );
         }
         Ok(())
     }

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 pub const SCORE_LABELS: [&str; 3] = ["明示情報", "全体の意味", "関係・推論"];
 const POINTS_PER_LEVEL: [f64; 3] = [8.75, 8.75, 7.5];
-const FEEDBACK_LABELS: [&str; 3] = [
+pub const FEEDBACK_LABELS: [&str; 3] = [
     "確認できた理解",
     "読み違い・確認できなかった点",
     "原文の根拠・読み返す箇所",
@@ -53,7 +53,7 @@ impl Judgment {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Excellent => "優秀・合格",
             Self::Good => "良好・合格",
@@ -215,31 +215,6 @@ pub fn parse_improvements(response: &str) -> Result<[String; 3], ParseEvaluation
         second.ok_or(ParseEvaluationError::MissingField("改善点2"))?,
         third.ok_or(ParseEvaluationError::MissingField("改善点3"))?,
     ])
-}
-
-pub fn format_jev_evaluation_display(
-    parsed: &JevEvaluation,
-    total_score: u8,
-    judgment: Judgment,
-    improvements: &[String; 3],
-) -> String {
-    use std::fmt::Write as _;
-
-    let mut display = format!(
-        "- 総合得点: {total_score}点\n- 評価: {}\n- 重大な読み違いの確率: {}\n",
-        judgment.label(),
-        parsed.critical_error
-    );
-    for (label, score) in SCORE_LABELS.into_iter().zip(parsed.scores()) {
-        let _ = writeln!(display, "- {label}: {score:.2} / 4");
-    }
-    for (index, (label, improvement)) in FEEDBACK_LABELS.into_iter().zip(improvements).enumerate() {
-        if index > 0 {
-            display.push('\n');
-        }
-        let _ = writeln!(display, "- {label}: {improvement}");
-    }
-    display
 }
 
 pub fn parse_jev_response(response: &Value) -> Result<JevEvaluation, ParseEvaluationError> {
