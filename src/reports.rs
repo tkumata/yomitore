@@ -1,6 +1,9 @@
+use crate::app::MENU_OPTIONS;
 use crate::evaluation::SCORE_LABELS;
-use crate::models::{DailyStats, WeeklyStats};
-use crate::stats::{TrainingStats, required_exp_for_level};
+use crate::models::{BadgeType, DailyStats, WeeklyStats};
+use crate::stats::{
+    CUMULATIVE_BADGE_INTERVAL, STREAK_BADGE_INTERVAL, TrainingStats, required_exp_for_level,
+};
 use crate::stats_analysis::get_recent_evaluation_summary;
 use jiff::{Span as DateSpan, Timestamp, civil::Date, tz::TimeZone};
 use ratatui::{
@@ -12,7 +15,6 @@ use std::collections::HashMap;
 const DAILY_REPORT_MONTHS: i32 = 12;
 const WEEKS_TO_SHOW: usize = 8;
 const BUDDY_EXP_BAR_WIDTH: u32 = 10;
-const MAX_BADGES_DISPLAY: usize = 20;
 const HEATMAP_CELL: &str = "■";
 const HEATMAP_REVIEW_COLOR: Color = Color::Cyan;
 const HEATMAP_EMPTY_CELL: &str = "□";
@@ -64,45 +66,78 @@ fn get_buddy_ascii(level: u32) -> &'static str {
     art.trim_prefix('\n')
 }
 
-fn render_badge_section(stats: &TrainingStats) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    let (consecutive_badges, cumulative_badges) = stats.get_badges_by_type();
+fn render_badge_section(
+    frame: &mut Frame,
+    area: Rect,
+    stats: &TrainingStats,
+    character_count: Option<u16>,
+) -> [Rect; MENU_OPTIONS.len()] {
+    let progress = stats.badge_progress(character_count);
+    let streak = if progress.streak == 0 {
+        "連続正解:".to_string()
+    } else {
+        let icon = if progress.streak.is_multiple_of(STREAK_BADGE_INTERVAL) {
+            " 🔥"
+        } else {
+            ""
+        };
+        format!("連続正解: {}{icon}", progress.streak)
+    };
 
-    if !consecutive_badges.is_empty() {
-        let mut badge_line = vec![Span::styled(
-            "🔥 連続正解: ",
-            Style::default().fg(Color::Yellow).bold(),
-        )];
-        for badge in consecutive_badges.iter().take(10) {
-            badge_line.push(Span::raw(format!(
-                "{}{} ",
-                badge.get_icon(),
-                badge.get_display_text()
-            )));
+    let mut lines = vec![
+        Line::default(),
+        Line::default(),
+        Line::from(streak).yellow(),
+    ];
+    if progress.total_correct > 0
+        && progress
+            .total_correct
+            .is_multiple_of(CUMULATIVE_BADGE_INTERVAL)
+    {
+        lines.push(Line::from(format!("累積正解: {} ⭐️", progress.total_correct)).cyan());
+    }
+
+    let mut consecutive = vec![Span::raw("獲得済み (連続): ")];
+    let mut cumulative = vec![Span::raw("獲得済み (累積): ")];
+    for badge in progress.badges {
+        let line = match badge.badge_type {
+            BadgeType::ConsecutiveStreak(_) => &mut consecutive,
+            BadgeType::CumulativeMilestone(_) => &mut cumulative,
+        };
+        line.push(Span::raw(format!(
+            "{}{} ",
+            badge.get_icon(),
+            badge.get_display_text()
+        )));
+    }
+    for line in [consecutive, cumulative] {
+        if line.len() > 1 {
+            lines.push(Line::from(line));
         }
-        lines.push(Line::from(badge_line));
     }
+    frame.render_widget(Paragraph::new(lines), area);
 
-    if !cumulative_badges.is_empty() {
-        let mut badge_line = vec![Span::styled(
-            "✨ 累積正解: ",
-            Style::default().fg(Color::Cyan).bold(),
-        )];
-        for badge in cumulative_badges.iter().take(MAX_BADGES_DISPLAY) {
-            badge_line.push(Span::raw(format!(
-                "{}{} ",
-                badge.get_icon(),
-                badge.get_display_text()
-            )));
+    let mut buttons = [Rect::ZERO; MENU_OPTIONS.len()];
+    let y = area.y.saturating_add(1);
+    let mut x = area.x;
+    for (target, count) in buttons.iter_mut().zip(MENU_OPTIONS) {
+        let label = format!(" {count} ");
+        let Ok(width) = u16::try_from(label.len()) else {
+            break;
+        };
+        if y >= area.bottom() || x.saturating_add(width) > area.right() {
+            break;
         }
-        lines.push(Line::from(badge_line));
+        let button = Rect::new(x, y, width, 1);
+        let mut style = Style::default().add_modifier(Modifier::REVERSED);
+        if character_count == Some(count) {
+            style = style.bold();
+        }
+        frame.render_widget(Paragraph::new(label).style(style), button);
+        *target = button;
+        x = button.right().saturating_add(1);
     }
-
-    if !consecutive_badges.is_empty() || !cumulative_badges.is_empty() {
-        lines.push(Line::from(""));
-    }
-
-    lines
+    buttons
 }
 
 fn render_evaluation_summary(
@@ -149,7 +184,8 @@ pub fn render_unified_report(
     stats: &TrainingStats,
     daily_scroll: &mut u16,
     weekly_scroll: &mut u16,
-) {
+    character_count: Option<u16>,
+) -> [Rect; MENU_OPTIONS.len()] {
     let now = Timestamp::now();
     let zone = TimeZone::system();
     let today = zone.to_datetime(now).date();
@@ -163,7 +199,7 @@ pub fn render_unified_report(
         .constraints([Constraint::Length(6), Constraint::Min(0)])
         .split(inner);
     let [top_area, bottom_area] = vertical_layout.as_ref() else {
-        return;
+        return [Rect::ZERO; MENU_OPTIONS.len()];
     };
 
     let top_layout = Layout::default()
@@ -171,11 +207,10 @@ pub fn render_unified_report(
         .constraints([Constraint::Percentage(80), Constraint::Percentage(20)])
         .split(*top_area);
     let [badge_area, buddy_area] = top_layout.as_ref() else {
-        return;
+        return [Rect::ZERO; MENU_OPTIONS.len()];
     };
 
-    let badge_content = Text::from(render_badge_section(stats));
-    frame.render_widget(Paragraph::new(badge_content), *badge_area);
+    let buttons = render_badge_section(frame, *badge_area, stats, character_count);
 
     let buddy_block = Block::default()
         .title(format!("バディ Lv.{}", stats.buddy.level))
@@ -206,7 +241,7 @@ pub fn render_unified_report(
         .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
         .split(*bottom_area);
     let [monthly_area, weekly_area] = horizontal_layout.as_ref() else {
-        return;
+        return buttons;
     };
 
     let days = daily_report_days(today);
@@ -247,6 +282,7 @@ pub fn render_unified_report(
     frame.render_widget(weekly_block, *weekly_area);
     let paragraph = Paragraph::new(chart).scroll((*weekly_scroll, 0));
     frame.render_widget(paragraph, weekly_inner);
+    buttons
 }
 
 fn daily_report_days(today: Date) -> usize {
@@ -535,6 +571,7 @@ mod tests {
         for age_days in [390, 330, 0] {
             stats.results.push(crate::models::TrainingResult::new(
                 now - jiff::SignedDuration::from_hours(age_days * 24),
+                0,
                 crate::models::RecordedOutcome::Evaluated {
                     evaluation: evaluation.clone(),
                 },
@@ -543,9 +580,10 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
         let mut scroll = 0;
         let mut weekly_scroll = u16::MAX;
-        let completed = terminal.draw(|frame| {
-            render_unified_report(frame, frame.area(), &stats, &mut scroll, &mut weekly_scroll);
-        })?;
+        let render = |frame: &mut Frame, scroll: &mut u16, weekly: &mut u16| {
+            render_unified_report(frame, frame.area(), &stats, scroll, weekly, None);
+        };
+        let completed = terminal.draw(|frame| render(frame, &mut scroll, &mut weekly_scroll))?;
         assert_eq!(
             cyan_heatmap_cells(completed.buffer),
             3,
@@ -558,7 +596,7 @@ mod tests {
             "↑/↓・k/j",
             "要確認1",
             "第4週",
-            "[░░░░░░░░░░]0/5",
+            "[░░░░░░░░░░]0/30",
         ] {
             assert!(
                 rendered.contains(expected),
@@ -593,9 +631,7 @@ mod tests {
         ] if saturday.starts_with('土') && legend.starts_with("■なし"))));
         let mut terminal = Terminal::new(TestBackend::new(80, 17))?;
         scroll = u16::MAX;
-        let completed = terminal.draw(|frame| {
-            render_unified_report(frame, frame.area(), &stats, &mut scroll, &mut weekly_scroll);
-        })?;
+        let completed = terminal.draw(|frame| render(frame, &mut scroll, &mut weekly_scroll))?;
         assert!(scroll > 0 && scroll < u16::MAX);
         assert_eq!(
             cyan_heatmap_cells(completed.buffer),
@@ -605,7 +641,7 @@ mod tests {
         let rendered = rendered_text(completed.buffer, 80);
         assert!(rendered.contains("■要確認"), "{rendered}");
         assert!(rendered.contains("バディLv.1"), "{rendered}");
-        assert!(rendered.contains("│0/5│"), "{rendered}");
+        assert!(rendered.contains("│0/30│"), "{rendered}");
         Ok(())
     }
 
@@ -616,21 +652,16 @@ mod tests {
     )]
     fn report_scrolls_weekly_history_independently_in_a_short_viewport()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::models::{Badge, BadgeType};
+        use crate::evaluation::Outcome;
+        use crate::models::{MigratedOutcome, MigratedRecord, RecordedOutcome, TrainingResult};
 
         let mut app = crate::app::App::default();
         app.stats.buddy.level = 2;
-        app.stats.buddy.exp = 5;
-        app.stats.badges = [
-            BadgeType::ConsecutiveStreak(5),
-            BadgeType::CumulativeMilestone(5),
-        ]
-        .into_iter()
-        .map(|badge_type| Badge {
-            badge_type,
-            earned_at: Timestamp::now(),
-        })
-        .collect();
+        app.stats.buddy.exp = 15;
+        let passed = RecordedOutcome::Migrated(MigratedRecord {
+            outcome: MigratedOutcome::Outcome(Outcome::Pass),
+        });
+        app.stats.results = vec![TrainingResult::new(Timestamp::now(), 400, passed); 30];
         app.enter_report_view();
 
         let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
@@ -640,9 +671,9 @@ mod tests {
             .clone();
         let initial = rendered_text(&first, 100);
         for expected in [
-            "[█████░░░░░]5/10",
+            "[█████░░░░░]15/30",
             "連続正解:",
-            "累積正解:",
+            "累積正解:30⭐️",
             "評価スコアなし",
             "第1週",
             "Shift+↑/↓",

@@ -33,15 +33,18 @@ pub mod local_timestamp {
 pub struct TrainingResult {
     #[serde(serialize_with = "local_timestamp::serialize")]
     pub timestamp: Timestamp,
+    #[serde(default)]
+    pub character_count: u16,
     evaluation_version: EvaluationVersion,
     #[serde(flatten)]
     pub outcome: RecordedOutcome,
 }
 
 impl TrainingResult {
-    pub fn new(timestamp: Timestamp, outcome: RecordedOutcome) -> Self {
+    pub fn new(timestamp: Timestamp, character_count: u16, outcome: RecordedOutcome) -> Self {
         Self {
             timestamp,
+            character_count,
             evaluation_version: EvaluationVersion::V3,
             outcome,
         }
@@ -122,6 +125,7 @@ impl MigrationResult {
         };
         TrainingResult::new(
             timestamp,
+            0,
             RecordedOutcome::Migrated(MigratedRecord { outcome }),
         )
     }
@@ -148,7 +152,7 @@ pub struct V1Record {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum BadgeType {
     ConsecutiveStreak(usize),   // 連続正解数 (5, 10, 15, ...)
-    CumulativeMilestone(usize), // 累積正解数 (5, 10, 15, ...)
+    CumulativeMilestone(usize), // 累積正解数 (30, 60, 90, ...)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

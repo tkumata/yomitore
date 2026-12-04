@@ -274,6 +274,7 @@ fn finish_evaluation(
     (!app.diagnosis_mode && app.stats_load_error.is_none()).then(|| {
         TrainingResult::new(
             completed_at,
+            app.character_count,
             RecordedOutcome::Evaluated {
                 evaluation: EvaluationScores {
                     scores: jev_result,
@@ -322,12 +323,16 @@ mod tests {
         for diagnosis_mode in [false, true] {
             let mut app = App {
                 diagnosis_mode,
+                character_count: 1440,
                 ..App::default()
             };
             let scores = finish_evaluation(&mut app, jev_result.clone(), improvements.clone());
             assert!(app.show_evaluation_overlay);
             assert!(app.evaluation_text.to_string().contains("総合得点"));
-            assert_eq!(scores.is_none(), diagnosis_mode);
+            assert_eq!(
+                scores.map(|result| result.character_count),
+                (!diagnosis_mode).then_some(1440)
+            );
         }
     }
 

@@ -70,6 +70,14 @@ fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
         }
     } else if ui::report_reset_button(area).contains(position) {
         app.report_reset_choice = Some(ResetChoice::No);
+    } else if let Some((_, character_count)) = app
+        .report_character_buttons
+        .iter()
+        .zip(MENU_OPTIONS)
+        .find(|(button, _)| button.contains(position))
+    {
+        app.report_character_count =
+            (app.report_character_count != Some(character_count)).then_some(character_count);
     }
     None
 }
@@ -632,6 +640,79 @@ mod tests {
         assert!(matches!(app.view_mode, ViewMode::Report));
         assert_eq!(app.report_scroll, 0);
         assert_eq!(app.weekly_report_scroll, 0);
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn report_character_buttons_switch_badges_without_changing_daily_or_weekly_view()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::evaluation::Outcome;
+        use crate::models::{MigratedOutcome, MigratedRecord, RecordedOutcome, TrainingResult};
+
+        let mut app = App::default();
+        app.enter_report_view();
+        let now = jiff::Timestamp::now();
+        let passed = RecordedOutcome::Migrated(MigratedRecord {
+            outcome: MigratedOutcome::Outcome(Outcome::Pass),
+        });
+        app.stats.results = vec![TrainingResult::new(now, 400, passed.clone()); 5];
+        app.stats
+            .results
+            .push(TrainingResult::new(now, 720, passed));
+        let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
+        let initial = terminal
+            .draw(|frame| ui::render(&mut app, frame))?
+            .buffer
+            .clone();
+        let buttons = app.report_character_buttons;
+        let button_row = buttons[0].y;
+        let symbol = |column, row| initial[(column, row)].symbol();
+        for (button, count) in buttons.into_iter().zip(crate::app::MENU_OPTIONS) {
+            let label: String = (button.x..button.right())
+                .map(|column| symbol(column, button_row))
+                .collect();
+            assert_eq!(label, format!(" {count} "));
+            for column in button.x..button.right() {
+                assert!(
+                    initial[(column, button_row)]
+                        .modifier
+                        .contains(Modifier::REVERSED)
+                );
+            }
+        }
+        assert_eq!(buttons[0].right() + 1, buttons[1].x);
+        assert_eq!(symbol(buttons[0].right(), button_row), " ");
+        assert_eq!(symbol(0, button_row + 1), "連");
+        let cell = |buffer: &ratatui::buffer::Buffer, glyph: &str| {
+            (0..80).any(|column| buffer[(column, button_row + 1)].symbol() == glyph)
+        };
+        assert!(cell(&initial, "6"));
+        assert!(!cell(&initial, "🔥"));
+        let click = |column| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: button_row,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, click(buttons[0].right()));
+        assert_eq!(app.report_character_count, None);
+
+        handle_mouse_event(&mut app, click(buttons[0].x));
+        assert_eq!(app.report_character_count, Some(400));
+        let filtered = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert!(cell(filtered.buffer, "5"));
+        assert!(cell(filtered.buffer, "🔥"));
+        let body_start = usize::from(button_row + 5) * 120;
+        assert_eq!(
+            initial.content().get(body_start..),
+            filtered.buffer.content().get(body_start..)
+        );
+        handle_mouse_event(&mut app, click(buttons[0].x));
+        assert_eq!(app.report_character_count, None);
+        Ok(())
     }
 
     #[test]

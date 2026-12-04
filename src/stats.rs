@@ -7,20 +7,28 @@ use jiff::{SignedDuration, Timestamp, civil::Date, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-const BADGE_INTERVAL: usize = 5;
+pub const STREAK_BADGE_INTERVAL: usize = 5;
+pub const CUMULATIVE_BADGE_INTERVAL: usize = 30;
 const MAX_CONSECUTIVE_STREAK: usize = 50;
 const MAX_CUMULATIVE_MILESTONE: usize = 100;
-const BUDDY_EXP_LEVEL2: u32 = 10;
+const BUDDY_EXP_EARLY_LEVELS: u32 = 30;
 const BUDDY_EXP_DEFAULT: u32 = 5;
 const BUDDY_PENALTY_DELAY: SignedDuration = SignedDuration::from_hours(72);
 const BADGE_RESET_DELAY: SignedDuration = SignedDuration::from_hours(168);
 
 pub fn required_exp_for_level(level: u32) -> u32 {
-    if level == 2 {
-        BUDDY_EXP_LEVEL2
+    if level <= 2 {
+        BUDDY_EXP_EARLY_LEVELS
     } else {
         BUDDY_EXP_DEFAULT
     }
+}
+
+#[derive(Default)]
+pub struct BadgeProgress {
+    pub streak: usize,
+    pub total_correct: usize,
+    pub badges: Vec<Badge>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +40,8 @@ pub struct TrainingStats<R = TrainingResult> {
     pub current_streak: usize,
     #[serde(default, alias = "pet")]
     pub buddy: Buddy,
+    #[serde(default)]
+    pub buddy_growth_updated: bool,
     #[serde(default, serialize_with = "local_timestamp::serialize_option")]
     pub last_training_date: Option<Timestamp>,
     #[serde(
@@ -49,6 +59,7 @@ impl Default for TrainingStats {
             badges: Vec::new(),
             current_streak: 0,
             buddy: Buddy::default(),
+            buddy_growth_updated: true,
             last_training_date: None,
             badges_reset_at: None,
         }
@@ -79,9 +90,23 @@ impl TrainingStats {
     }
 
     pub fn restore_derived_state(&mut self, now: Timestamp) {
-        self.recalculate_streak();
-        self.check_buddy_penalty(now);
-        self.rebuild_badges_from_history();
+        self.restore_buddy(now);
+        self.refresh_badges();
+    }
+
+    pub fn update_buddy_growth(&mut self) {
+        if !self.buddy_growth_updated {
+            self.buddy = Buddy::default();
+            let passes = self
+                .results
+                .iter()
+                .filter(|result| result.outcome() == Outcome::Pass)
+                .count();
+            for _ in 0..passes {
+                self.add_buddy_exp();
+            }
+            self.buddy_growth_updated = true;
+        }
     }
 
     fn award_badges_for_progress(
@@ -90,7 +115,8 @@ impl TrainingStats {
         total_correct: usize,
         earned_at: Timestamp,
     ) {
-        if current_streak.is_multiple_of(BADGE_INTERVAL) && current_streak <= MAX_CONSECUTIVE_STREAK
+        if current_streak.is_multiple_of(STREAK_BADGE_INTERVAL)
+            && current_streak <= MAX_CONSECUTIVE_STREAK
         {
             let badge = Badge {
                 badge_type: BadgeType::ConsecutiveStreak(current_streak),
@@ -101,7 +127,8 @@ impl TrainingStats {
             }
         }
 
-        if total_correct.is_multiple_of(BADGE_INTERVAL) && total_correct <= MAX_CUMULATIVE_MILESTONE
+        if total_correct.is_multiple_of(CUMULATIVE_BADGE_INTERVAL)
+            && total_correct <= MAX_CUMULATIVE_MILESTONE
         {
             let badge = Badge {
                 badge_type: BadgeType::CumulativeMilestone(total_correct),
@@ -137,67 +164,49 @@ impl TrainingStats {
     }
 
     pub fn add_result(&mut self, result: TrainingResult, saved_at: Timestamp) {
-        let evaluated_at = result.timestamp;
+        self.restore_buddy(saved_at);
         let outcome = result.outcome();
         self.results.push(result);
         self.last_training_date = Some(saved_at);
         if outcome == Outcome::Pass {
             self.add_buddy_exp();
         }
-        if self
-            .badges_reset_at
-            .is_some_and(|reset| evaluated_at <= reset)
-        {
-            return;
-        }
-
-        match outcome {
-            Outcome::Pass => {
-                self.current_streak += 1;
-                let total_correct = Self::badge_results(&self.results, self.badges_reset_at)
-                    .filter(|result| result.outcome() == Outcome::Pass)
-                    .count();
-                Self::award_badges_for_progress(
-                    &mut self.badges,
-                    self.current_streak,
-                    total_correct,
-                    evaluated_at,
-                );
-            }
-            Outcome::Fail => self.current_streak = 0,
-            Outcome::Review => {}
-        }
+        self.refresh_badges();
     }
 
-    fn recalculate_streak(&mut self) {
-        self.current_streak = Self::badge_results(&self.results, self.badges_reset_at)
-            .rev()
-            .map(TrainingResult::outcome)
-            .filter(|outcome| *outcome != Outcome::Review)
-            .take_while(|outcome| *outcome == Outcome::Pass)
-            .count();
+    fn restore_buddy(&mut self, now: Timestamp) {
+        self.update_buddy_growth();
+        self.check_buddy_penalty(now);
     }
 
-    fn rebuild_badges_from_history(&mut self) {
-        let mut current_streak: usize = 0;
-        let mut total_correct: usize = 0;
+    pub(crate) fn refresh_badges(&mut self) {
+        let progress = self.badge_progress(None);
+        self.current_streak = progress.streak;
+        self.badges = progress.badges;
+    }
 
-        for result in Self::badge_results(&self.results, self.badges_reset_at) {
+    pub fn badge_progress(&self, character_count: Option<u16>) -> BadgeProgress {
+        let mut progress = BadgeProgress::default();
+
+        let scoped_results = Self::badge_results(&self.results, self.badges_reset_at)
+            .filter(|result| character_count.is_none_or(|count| result.character_count == count));
+        for result in scoped_results {
             match result.outcome() {
                 Outcome::Pass => {
-                    current_streak += 1;
-                    total_correct += 1;
+                    progress.streak += 1;
+                    progress.total_correct += 1;
                     Self::award_badges_for_progress(
-                        &mut self.badges,
-                        current_streak,
-                        total_correct,
+                        &mut progress.badges,
+                        progress.streak,
+                        progress.total_correct,
                         result.timestamp,
                     );
                 }
-                Outcome::Fail => current_streak = 0,
+                Outcome::Fail => progress.streak = 0,
                 Outcome::Review => {}
             }
         }
+        progress
     }
 
     pub fn get_daily_stats(
@@ -213,7 +222,8 @@ impl TrainingStats {
         stats_analysis::calculate_weekly_stats(&self.results, weeks, now)
     }
 
-    pub fn get_badges_by_type(&self) -> (Vec<&Badge>, Vec<&Badge>) {
+    #[cfg(test)]
+    fn get_badges_by_type(&self) -> (Vec<&Badge>, Vec<&Badge>) {
         let consecutive: Vec<&Badge> = self
             .badges
             .iter()
@@ -242,12 +252,12 @@ mod tests {
     });
 
     fn migrated_result(timestamp: Timestamp, passed: bool) -> TrainingResult {
-        TrainingResult::new(timestamp, if passed { PASS } else { FAIL })
+        TrainingResult::new(timestamp, 0, if passed { PASS } else { FAIL })
     }
 
     fn add_outcome(stats: &mut TrainingStats, outcome: RecordedOutcome) {
         let now = Timestamp::now();
-        stats.add_result(TrainingResult::new(now, outcome), now);
+        stats.add_result(TrainingResult::new(now, 0, outcome), now);
     }
 
     use crate::stats_analysis::{
@@ -334,7 +344,7 @@ mod tests {
 
         let (consecutive, cumulative) = stats.get_badges_by_type();
         assert_eq!(consecutive.len(), 1);
-        assert_eq!(cumulative.len(), 1);
+        assert!(cumulative.is_empty());
 
         for _ in 0..5 {
             add_outcome(&mut stats, PASS);
@@ -342,7 +352,7 @@ mod tests {
 
         let (consecutive, cumulative) = stats.get_badges_by_type();
         assert_eq!(consecutive.len(), 2);
-        assert_eq!(cumulative.len(), 2);
+        assert!(cumulative.is_empty());
     }
 
     #[test]
@@ -364,21 +374,52 @@ mod tests {
     }
 
     #[test]
+    fn badge_progress_filters_before_counting_and_respects_the_reset() {
+        let mut stats = TrainingStats::default();
+        let reset = Timestamp::now();
+        stats.badges_reset_at = Some(reset);
+        let now = reset + SignedDuration::from_secs(1);
+        let review = RecordedOutcome::Migrated(MigratedRecord {
+            outcome: MigratedOutcome::Outcome(Outcome::Review),
+        });
+        stats.results.push(TrainingResult::new(reset, 400, PASS));
+        stats.results.push(TrainingResult::new(now, 0, PASS));
+        for _ in 0..29 {
+            stats.results.push(TrainingResult::new(now, 400, PASS));
+        }
+        stats.results.push(TrainingResult::new(now, 720, FAIL));
+        stats.results.push(TrainingResult::new(now, 400, review));
+        let before = stats.badge_progress(Some(400));
+        assert_eq!((before.streak, before.total_correct), (29, 29));
+        assert_eq!(before.badges.len(), 5);
+
+        stats.results.push(TrainingResult::new(now, 400, PASS));
+        let filtered = stats.badge_progress(Some(400));
+        assert_eq!((filtered.streak, filtered.total_correct), (30, 30));
+        assert_eq!(filtered.badges.len(), 7);
+        let all = stats.badge_progress(None);
+        assert_eq!((all.streak, all.total_correct), (1, 31));
+        let empty = stats.badge_progress(Some(1440));
+        assert_eq!((empty.streak, empty.total_correct), (0, 0));
+        assert!(empty.badges.is_empty());
+    }
+
+    #[test]
     fn test_rebuild_badges_from_history() {
         let mut stats = TrainingStats::default();
 
-        for _ in 0..10 {
+        for _ in 0..30 {
             add_outcome(&mut stats, PASS);
         }
 
         stats.badges.clear();
         stats.current_streak = 0;
 
-        stats.rebuild_badges_from_history();
+        stats.refresh_badges();
 
         let (consecutive, cumulative) = stats.get_badges_by_type();
-        assert_eq!(consecutive.len(), 2);
-        assert_eq!(cumulative.len(), 2);
+        assert_eq!(consecutive.len(), 6);
+        assert_eq!(cumulative.len(), 1);
     }
 
     #[test]
@@ -514,7 +555,9 @@ mod tests {
             (earlier, evaluation(0.0, 65)),
             (now + SignedDuration::from_hours(24), evaluation(0.0, 65)),
         ] {
-            stats.results.push(TrainingResult::new(timestamp, outcome));
+            stats
+                .results
+                .push(TrainingResult::new(timestamp, 0, outcome));
         }
         let summary =
             stats_analysis::get_recent_evaluation_summary(&stats.results, 1, today, &zone);
@@ -554,18 +597,18 @@ mod tests {
     fn test_recalculate_streak_variations() {
         let mut stats = TrainingStats::default();
 
-        stats.recalculate_streak();
+        stats.refresh_badges();
         assert_eq!(stats.current_streak, 0);
 
         for _ in 0..3 {
             stats.results.push(migrated_result(Timestamp::now(), true));
         }
-        stats.recalculate_streak();
+        stats.refresh_badges();
         assert_eq!(stats.current_streak, 3);
 
         stats.results.push(migrated_result(Timestamp::now(), false));
         stats.results.push(migrated_result(Timestamp::now(), true));
-        stats.recalculate_streak();
+        stats.refresh_badges();
         assert_eq!(stats.current_streak, 1);
     }
 
@@ -590,17 +633,19 @@ mod tests {
         assert_eq!(stats.buddy.level, 1);
         assert_eq!(stats.buddy.exp, 0);
 
-        for _ in 0..5 {
+        for _ in 0..29 {
             add_outcome(&mut stats, PASS);
         }
+        assert_eq!((stats.buddy.level, stats.buddy.exp), (1, 29));
+        add_outcome(&mut stats, PASS);
         assert_eq!(stats.buddy.level, 2);
         assert_eq!(stats.buddy.exp, 0);
 
-        for _ in 0..9 {
+        for _ in 0..29 {
             add_outcome(&mut stats, PASS);
         }
         assert_eq!(stats.buddy.level, 2);
-        assert_eq!(stats.buddy.exp, 9);
+        assert_eq!(stats.buddy.exp, 29);
 
         add_outcome(&mut stats, PASS);
         assert_eq!(stats.buddy.level, 3);
