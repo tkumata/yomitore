@@ -73,10 +73,11 @@ fn render_badge_section(
     character_count: Option<u16>,
 ) -> [Rect; MENU_OPTIONS.len()] {
     let progress = stats.badge_progress(character_count);
-    let streak = if progress.streak == 0 {
+    let is_filtered = character_count.is_some();
+    let streak = if progress.streak == 0 && !is_filtered {
         "連続正解:".to_string()
     } else {
-        let icon = if progress.streak.is_multiple_of(STREAK_BADGE_INTERVAL) {
+        let icon = if progress.streak > 0 && progress.streak.is_multiple_of(STREAK_BADGE_INTERVAL) {
             " 🔥"
         } else {
             ""
@@ -89,6 +90,16 @@ fn render_badge_section(
         Line::default(),
         Line::from(streak).yellow(),
     ];
+    if is_filtered {
+        let consecutive = progress
+            .badges
+            .iter()
+            .filter(|badge| matches!(badge.badge_type, BadgeType::ConsecutiveStreak(_)))
+            .count();
+        let cumulative = progress.badges.len() - consecutive;
+        lines.push(Line::from(format!("獲得済み (連続): {consecutive}")));
+        lines.push(Line::from(format!("獲得済み (累積): {cumulative}")));
+    }
     if progress.total_correct > 0
         && progress
             .total_correct
@@ -97,22 +108,24 @@ fn render_badge_section(
         lines.push(Line::from(format!("累積正解: {} ⭐️", progress.total_correct)).cyan());
     }
 
-    let mut consecutive = vec![Span::raw("獲得済み (連続): ")];
-    let mut cumulative = vec![Span::raw("獲得済み (累積): ")];
-    for badge in progress.badges {
-        let line = match badge.badge_type {
-            BadgeType::ConsecutiveStreak(_) => &mut consecutive,
-            BadgeType::CumulativeMilestone(_) => &mut cumulative,
-        };
-        line.push(Span::raw(format!(
-            "{}{} ",
-            badge.get_icon(),
-            badge.get_display_text()
-        )));
-    }
-    for line in [consecutive, cumulative] {
-        if line.len() > 1 {
-            lines.push(Line::from(line));
+    if !is_filtered {
+        let mut consecutive = vec![Span::raw("獲得済み (連続): ")];
+        let mut cumulative = vec![Span::raw("獲得済み (累積): ")];
+        for badge in progress.badges {
+            let line = match badge.badge_type {
+                BadgeType::ConsecutiveStreak(_) => &mut consecutive,
+                BadgeType::CumulativeMilestone(_) => &mut cumulative,
+            };
+            line.push(Span::raw(format!(
+                "{}{} ",
+                badge.get_icon(),
+                badge.get_display_text()
+            )));
+        }
+        for line in [consecutive, cumulative] {
+            if line.len() > 1 {
+                lines.push(Line::from(line));
+            }
         }
     }
     frame.render_widget(Paragraph::new(lines), area);
@@ -359,7 +372,7 @@ fn create_heatmap_for_date(
         Span::styled(HEATMAP_CELL, Style::default().fg(Color::DarkGray)),
         Span::raw(" なし  "),
         Span::styled(HEATMAP_CELL, Style::default().fg(Color::Red)),
-        Span::raw(" 全不合格  "),
+        Span::raw(" 不合格  "),
         Span::styled(HEATMAP_CELL, Style::default().fg(Color::Yellow)),
         Span::raw(" 混在"),
     ]));
@@ -372,7 +385,7 @@ fn create_heatmap_for_date(
             HEATMAP_CELL,
             Style::default().fg(Color::Rgb(0, 255, 0)).bold(),
         ),
-        Span::raw(" 全合格  "),
+        Span::raw(" 合格  "),
         Span::styled(HEATMAP_CELL, Style::default().fg(HEATMAP_REVIEW_COLOR)),
         Span::raw(" 要確認"),
     ]));
@@ -805,6 +818,13 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["■"; 3]
         );
+        for (color, label) in [(Color::Red, "不合格"), (Color::Rgb(0, 255, 0), "合格")] {
+            assert!(heatmap.lines.iter().any(|line| {
+                line.spans.windows(2).any(|spans| {
+                    matches!(spans, [cell, text] if cell.style.fg == Some(color) && text.content.trim() == label)
+                })
+            }));
+        }
         Ok(())
     }
 

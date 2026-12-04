@@ -50,10 +50,18 @@ fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
 }
 
 fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
-    if app.view_mode != ViewMode::Report
-        || app.help_scroll.is_some()
-        || mouse.kind != MouseEventKind::Down(MouseButton::Left)
-    {
+    if app.view_mode != ViewMode::Report {
+        return None;
+    }
+    if let Some(scroll) = &mut app.help_scroll {
+        match mouse.kind {
+            MouseEventKind::ScrollDown => *scroll = scroll.saturating_add(1),
+            MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(1),
+            _ => {}
+        }
+        return None;
+    }
+    if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
         return None;
     }
 
@@ -84,20 +92,16 @@ fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
 
 fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
     match key.code {
-        KeyCode::Up | KeyCode::Char('k') => {
-            if app.selected_menu_item > 0 {
-                app.selected_menu_item -= 1;
-                if let Some(&count) = MENU_OPTIONS.get(app.selected_menu_item) {
-                    app.character_count = count;
-                }
-            }
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            if app.selected_menu_item < MENU_OPTIONS.len() {
-                app.selected_menu_item += 1;
-                if let Some(&count) = MENU_OPTIONS.get(app.selected_menu_item) {
-                    app.character_count = count;
-                }
+        KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j') => {
+            let item_count = MENU_OPTIONS.len() + 1;
+            let offset = if matches!(key.code, KeyCode::Up | KeyCode::Char('k')) {
+                item_count - 1
+            } else {
+                1
+            };
+            app.selected_menu_item = (app.selected_menu_item + offset) % item_count;
+            if let Some(&count) = MENU_OPTIONS.get(app.selected_menu_item) {
+                app.character_count = count;
             }
         }
         KeyCode::Enter => {
@@ -472,6 +476,7 @@ fn handle_report_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction
             app.report_scroll = app.report_scroll.saturating_add(1);
         }
         KeyCode::Up | KeyCode::Char('k') => app.report_scroll = app.report_scroll.saturating_sub(1),
+        KeyCode::Char('h') => app.help_scroll = Some(0),
         KeyCode::Char('r') => {
             app.return_from_aux_view();
         }
@@ -647,6 +652,65 @@ mod tests {
         clippy::panic_in_result_fn,
         reason = "Test assertions report the failed invariant"
     )]
+    fn report_help_opens_and_returns_to_the_report() -> Result<(), Box<dyn std::error::Error>> {
+        let mut app = App::default();
+        app.enter_report_view();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let help = key(KeyCode::Char('h'));
+        let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
+
+        handle_key_event(&mut app, key(KeyCode::Delete));
+        handle_key_event(&mut app, help);
+        assert!(app.help_scroll.is_none());
+        handle_key_event(&mut app, key(KeyCode::Esc));
+
+        handle_key_event(&mut app, help);
+        assert_eq!(app.help_scroll, Some(0));
+        let overlay = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert!(overlay.buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        let initial = overlay.buffer.clone();
+        let area = app.calculate_overlay_area();
+        let scroll = |kind| MouseEvent {
+            kind,
+            column: area.x + 1,
+            row: area.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollDown));
+        assert_eq!(app.help_scroll, Some(1));
+        let shifted = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert_ne!(shifted.buffer, &initial);
+        for column in area.x + 1..area.right() - 1 {
+            assert_eq!(
+                shifted.buffer[(column, area.y + 1)],
+                initial[(column, area.y + 2)]
+            );
+        }
+        handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollUp));
+        assert_eq!(app.help_scroll, Some(0));
+        handle_key_event(&mut app, key(KeyCode::Down));
+        assert_eq!(app.help_scroll, Some(1));
+        handle_key_event(&mut app, key(KeyCode::Up));
+        assert_eq!(app.help_scroll, Some(0));
+        assert_eq!(app.report_scroll, 0);
+
+        app.help_scroll = Some(u16::MAX);
+        terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert!(matches!(app.help_scroll, Some(scroll) if scroll > 0 && scroll < u16::MAX));
+
+        handle_key_event(&mut app, help);
+        assert!(app.help_scroll.is_none());
+        assert!(app.view_mode == ViewMode::Report);
+        let report = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert!(!report.buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
     fn report_character_buttons_switch_badges_without_changing_daily_or_weekly_view()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::evaluation::Outcome;
@@ -661,7 +725,7 @@ mod tests {
         app.stats.results = vec![TrainingResult::new(now, 400, passed.clone()); 5];
         app.stats
             .results
-            .push(TrainingResult::new(now, 720, passed));
+            .push(TrainingResult::new(now, 720, passed.clone()));
         let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
         let initial = terminal
             .draw(|frame| ui::render(&mut app, frame))?
@@ -712,6 +776,44 @@ mod tests {
         );
         handle_mouse_event(&mut app, click(buttons[0].x));
         assert_eq!(app.report_character_count, None);
+
+        let assert_badge_rows = |buffer: &ratatui::buffer::Buffer, labels: [&str; 3]| {
+            let mut expected = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 80, 3));
+            for (row, label) in (0..3).zip(labels) {
+                expected.set_string(0, row, label, ratatui::style::Style::default());
+                let actual_row =
+                    (0..80).map(|column| buffer[(column, button_row + 1 + row)].symbol());
+                let expected_row = (0..80).map(|column| expected[(column, row)].symbol());
+                assert!(actual_row.eq(expected_row), "badge row must match {label}");
+            }
+        };
+        handle_mouse_event(&mut app, click(buttons[2].x));
+        let empty = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert_badge_rows(
+            empty.buffer,
+            ["連続正解: 0", "獲得済み (連続): 0", "獲得済み (累積): 0"],
+        );
+
+        let failed = RecordedOutcome::Migrated(MigratedRecord {
+            outcome: MigratedOutcome::Outcome(Outcome::Fail),
+        });
+        app.stats.results.clear();
+        for wins in [15, 12, 3] {
+            if !app.stats.results.is_empty() {
+                app.stats
+                    .results
+                    .push(TrainingResult::new(now, 400, failed.clone()));
+            }
+            app.stats
+                .results
+                .extend(vec![TrainingResult::new(now, 400, passed.clone()); wins]);
+        }
+        handle_mouse_event(&mut app, click(buttons[0].x));
+        let populated = terminal.draw(|frame| ui::render(&mut app, frame))?;
+        assert_badge_rows(
+            populated.buffer,
+            ["連続正解: 3", "獲得済み (連続): 3", "獲得済み (累積): 1"],
+        );
         Ok(())
     }
 
@@ -796,6 +898,17 @@ mod tests {
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let space = key(KeyCode::Char(' '));
         let enter = key(KeyCode::Enter);
+
+        for (up, down) in [
+            (KeyCode::Up, KeyCode::Down),
+            (KeyCode::Char('k'), KeyCode::Char('j')),
+        ] {
+            handle_key_event(&mut app, key(up));
+            assert_eq!(app.selected_menu_item, crate::app::MENU_OPTIONS.len());
+            handle_key_event(&mut app, key(down));
+            assert_eq!(app.selected_menu_item, 0);
+            assert_eq!(app.character_count, 400);
+        }
 
         handle_menu_events(&mut app, space);
         assert!(!app.diagnosis_mode);
