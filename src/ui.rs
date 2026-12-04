@@ -101,7 +101,7 @@ fn render_original_text(app: &mut App, frame: &mut Frame, area: Rect) {
         .as_deref()
         .or(app.generation_error.as_deref())
         .unwrap_or("原文を生成中...");
-    let lines = wrap_text_to_cells(text, inner.width);
+    let lines = wrap_lines_to_cells(text.lines().map(Line::raw), inner.width);
     let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
     app.original_text_scroll = app
         .original_text_scroll
@@ -112,25 +112,33 @@ fn render_original_text(app: &mut App, frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, area);
 }
 
-fn wrap_text_to_cells(text: &str, width: u16) -> Vec<Line<'static>> {
+fn wrap_lines_to_cells<'a>(
+    source_lines: impl IntoIterator<Item = Line<'a>>,
+    width: u16,
+) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     // Ratatui 0.30.2 can wrap a wide grapheme across the pane border.
-    for source_line in text.lines() {
-        let mut line = String::new();
+    for source_line in source_lines {
+        let mut spans = Vec::new();
         let mut line_width = 0;
-        for grapheme in Span::raw(source_line).styled_graphemes(Style::default()) {
-            let grapheme_width = grapheme.symbol.cell_width();
-            if grapheme_width > width {
-                continue;
+        for span in source_line.spans {
+            let mut text = String::new();
+            for grapheme in span.styled_graphemes(Style::default()) {
+                let grapheme_width = grapheme.symbol.cell_width();
+                if grapheme_width > width {
+                    continue;
+                }
+                if grapheme_width > width - line_width {
+                    spans.push(Span::styled(std::mem::take(&mut text), span.style));
+                    lines.push(Line::from(std::mem::take(&mut spans)));
+                    line_width = 0;
+                }
+                text.push_str(grapheme.symbol);
+                line_width += grapheme_width;
             }
-            if grapheme_width > width - line_width {
-                lines.push(Line::raw(std::mem::take(&mut line)));
-                line_width = 0;
-            }
-            line.push_str(grapheme.symbol);
-            line_width += grapheme_width;
+            spans.push(Span::styled(text, span.style));
         }
-        lines.push(Line::raw(line));
+        lines.push(Line::from(spans));
     }
     lines
 }
@@ -523,12 +531,6 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
 
 fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16, help_content: &str) {
     prepare_overlay(frame, area);
-    let help_text = if help_content.is_empty() {
-        "ヘルプファイルが見つかりません。\n\ndocs/HELP.md を作成してください。"
-    } else {
-        help_content
-    };
-
     let block = Block::default()
         .title("ヘルプ (↑/↓ or j/k:スクロール | h:閉じる)")
         .title_alignment(Alignment::Center)
@@ -537,7 +539,7 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16, help_content:
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let lines = wrap_text_to_cells(help_text, inner.width);
+    let lines = wrap_lines_to_cells(help::styled_lines(help_content), inner.width);
     frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
 }
 
@@ -685,7 +687,10 @@ mod tests {
         for width in [120, 146] {
             let mut terminal = Terminal::new(TestBackend::new(width, 45))?;
             let area = App::calculate_overlay_area_for_size(width, 45);
-            let fixture = format!("{} を\n末尾", "a".repeat(usize::from(area.width - 4)));
+            let fixture = format!(
+                "  \x1b[1m{}\x1b[22;4mを\x1b[24m\n末尾",
+                "a".repeat(usize::from(area.width - 5))
+            );
             for (text, scroll) in [
                 (help::HELP_CONTENT, 0),
                 (help::HELP_CONTENT, 8),
@@ -700,8 +705,19 @@ mod tests {
                     assert!(buffer[(edge - 1, row)].symbol().cell_width() <= 1);
                 }
                 if text == fixture {
-                    assert_eq!(buffer[(area.x + 1, area.y + 2)].symbol(), "を");
+                    let bold = &buffer[(area.x + 3, area.y + 1)];
+                    assert_eq!(bold.symbol(), "a");
+                    assert!(bold.modifier.contains(Modifier::BOLD));
+                    assert_eq!(buffer[(area.x + 1, area.y + 1)].symbol(), " ");
+                    let underlined = &buffer[(area.x + 1, area.y + 2)];
+                    assert_eq!(underlined.symbol(), "を");
+                    assert!(underlined.modifier.contains(Modifier::UNDERLINED));
+                    assert!(!underlined.modifier.contains(Modifier::BOLD));
                     assert_eq!(buffer[(area.x + 1, area.y + 3)].symbol(), "末");
+                } else if scroll == 0 {
+                    assert!(buffer.content().iter().any(|cell| {
+                        cell.symbol() == "概" && cell.modifier.contains(Modifier::BOLD)
+                    }));
                 }
             }
         }
