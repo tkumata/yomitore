@@ -18,6 +18,7 @@ const HEATMAP_REVIEW_COLOR: Color = Color::Cyan;
 const HEATMAP_EMPTY_CELL: &str = "□";
 const HEATMAP_LABEL_SUFFIX: &str = " ";
 const HEATMAP_LABEL_WIDTH: usize = 3;
+const HEATMAP_MONTH_LABEL_MAX_WIDTH: usize = 4;
 
 const BUDDY_LEVEL_1_A: &str = r"
   ╱|、
@@ -276,8 +277,25 @@ fn create_heatmap_for_date(
 
     let weekdays = ["日", "月", "火", "水", "木", "金", "土"];
 
-    let weeks_per_section = width.saturating_sub(HEATMAP_LABEL_WIDTH).max(1);
+    let weeks_per_section = width
+        .saturating_sub(HEATMAP_LABEL_WIDTH + HEATMAP_MONTH_LABEL_MAX_WIDTH - 1)
+        .max(1);
     for weeks in week_starts.chunks(weeks_per_section) {
+        let mut month_labels = String::new();
+        let mut label_end = 0;
+        for (column, week_start) in weeks.iter().copied().enumerate() {
+            let week_end = (week_start + DateSpan::new().days(6)).min(today);
+            let month_start = week_end.first_of_month();
+            if month_start >= week_start.max(start_date) {
+                let label = format!("{}月", month_start.month());
+                let label_column = HEATMAP_LABEL_WIDTH + column;
+                month_labels.push_str(&" ".repeat(label_column - label_end));
+                label_end = label_column + Span::raw(&label).width();
+                month_labels.push_str(&label);
+            }
+        }
+        lines.push(Line::raw(month_labels));
+
         for (weekday_index, weekday_label) in (0..).zip(weekdays) {
             let mut line_spans = Vec::new();
             line_spans.push(Span::raw(format!("{weekday_label}{HEATMAP_LABEL_SUFFIX}")));
@@ -522,7 +540,7 @@ mod tests {
                 },
             ));
         }
-        let mut terminal = Terminal::new(TestBackend::new(100, 30))?;
+        let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
         let mut scroll = 0;
         let mut weekly_scroll = u16::MAX;
         let completed = terminal.draw(|frame| {
@@ -533,7 +551,7 @@ mod tests {
             3,
             "the heatmap should include the two in-range records and the legend"
         );
-        let rendered = rendered_text(completed.buffer, 100);
+        let rendered = rendered_text(completed.buffer, 120);
         for expected in [
             "日次(過去12か月)",
             "週次(過去8週)",
@@ -547,13 +565,13 @@ mod tests {
                 "missing {expected}\n{rendered}"
             );
         }
-        let monthly = rendered_text(completed.buffer, 60);
+        let monthly = rendered_text(completed.buffer, 72);
         let monthly_rows: Vec<_> = monthly
             .lines()
             .filter_map(|line| line.strip_prefix('│')?.strip_suffix('│'))
             .collect();
         assert!(
-            monthly_rows.windows(12).any(|rows| matches!(rows, [
+            monthly_rows.windows(13).any(|rows| matches!(rows, [
             "採点済みトレーニング・2回",
             "",
             "┌────────────┬───────┬───────┬────────┐",
@@ -565,8 +583,9 @@ mod tests {
             "│総合得点│100│96.0│96.0│",
             "└────────────┴───────┴───────┴────────┘",
             "",
+            month_labels,
             heatmap_row,
-        ] if heatmap_row.starts_with('日'))),
+        ] if month_labels.contains('月') && heatmap_row.starts_with('日'))),
             "{rendered}"
         );
         assert!(monthly_rows.windows(3).any(|rows| matches!(rows, [
@@ -693,15 +712,15 @@ mod tests {
                 .and_then(|line| line.spans.last())
                 .and_then(|span| span.style.fg)
         };
-        if last_cell_color(0) != Some(Color::Red)
-            || last_cell_color(4) != Some(Color::Rgb(0, 255, 0))
+        if last_cell_color(1) != Some(Color::Red)
+            || last_cell_color(5) != Some(Color::Rgb(0, 255, 0))
         {
             return Err("Sunday and Thursday data should stay on their corresponding rows".into());
         }
         let lines = text_content(heatmap);
 
         let weekday_rows = lines
-            .get(0..7)
+            .get(1..8)
             .ok_or_else(|| "heatmap did not render all weekday rows".to_string())?;
         let weekday_labels = weekday_rows
             .iter()
@@ -792,13 +811,14 @@ mod tests {
     }
 
     #[test]
-    fn heatmap_uses_compact_week_columns_without_header() -> Result<(), String> {
+    fn heatmap_uses_compact_week_columns_below_month_labels() -> Result<(), String> {
         let today = date(2025, 12, 31)?;
         let expected_cell_count = 53;
         let heatmap = create_heatmap_for_date(&HashMap::new(), today, daily_report_days(today), 80);
         if heatmap
             .lines
             .iter()
+            .skip(1)
             .take(7)
             .any(|row| row.width() != expected_cell_count + 3)
         {
@@ -809,14 +829,14 @@ mod tests {
             .first()
             .ok_or_else(|| "heatmap did not render any rows".to_string())?;
 
-        if first_line.starts_with(' ') || first_line.contains("06/03") {
+        if first_line != "   1月 2月 3月  4月 5月  6月 7月 8月  9月 10月11月 12月" {
             return Err(format!(
                 "heatmap rendered an unexpected header: {first_line}"
             ));
         }
 
         let weekday_rows = lines
-            .get(0..7)
+            .get(1..8)
             .ok_or_else(|| "heatmap did not render all weekday rows".to_string())?;
         for row in weekday_rows {
             let cells = row
@@ -832,6 +852,24 @@ mod tests {
                 return Err(format!("heatmap cells were not compact: {row}"));
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn heatmap_aligns_month_starts_in_wrapped_weeks() -> Result<(), String> {
+        let today = date(2026, 11, 2)?;
+        let rendered = create_heatmap_for_date(&HashMap::new(), today, 32, 10);
+        let lines = text_content(rendered);
+        assert_eq!(lines.first().map(String::as_str), Some(""));
+        assert_eq!(lines.get(8).map(String::as_str), Some("    11月"));
+
+        let rendered = create_heatmap_for_date(&HashMap::new(), today, 33, 12);
+        let lines = text_content(rendered);
+        assert_eq!(lines.first().map(String::as_str), Some("   10月 11月"));
         Ok(())
     }
 
@@ -862,10 +900,10 @@ mod tests {
             80,
         ));
         let saturday_row = lines
-            .get(6)
+            .get(7)
             .ok_or_else(|| "heatmap did not render saturday row".to_string())?;
         let friday_row = lines
-            .get(5)
+            .get(6)
             .ok_or_else(|| "heatmap did not render friday row".to_string())?;
 
         if !saturday_row.ends_with('□') {

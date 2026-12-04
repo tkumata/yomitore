@@ -52,6 +52,16 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: rustup toolchain install stable --profile minimal --target "$TARGET"
 
+      - name: Install help build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pandoc groff
+
+      - name: Install help build tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install pandoc groff
+
       - name: Build and package
         shell: bash
         env:
