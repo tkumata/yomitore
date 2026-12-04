@@ -37,13 +37,9 @@ pub fn render(app: &mut App, frame: &mut Frame) {
         ViewMode::Normal | ViewMode::Editing => render_training_view(app, frame),
     }
 
-    if let Some(scroll) = app.help_scroll {
-        render_help_overlay(
-            frame,
-            app.calculate_overlay_area(),
-            scroll,
-            help::HELP_CONTENT,
-        );
+    let overlay_area = app.calculate_overlay_area();
+    if let Some(scroll) = &mut app.help_scroll {
+        render_help_overlay(frame, overlay_area, scroll, help::HELP_CONTENT);
     }
 }
 
@@ -530,7 +526,7 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16, help_content: &str) {
+fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: &mut u16, help_content: &str) {
     prepare_overlay(frame, area);
     let block = Block::default()
         .title("ヘルプ (↑/↓ or j/k:スクロール | h:閉じる)")
@@ -541,7 +537,9 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: u16, help_content:
     frame.render_widget(block, area);
 
     let lines = wrap_lines_to_cells(help::styled_lines(help_content), inner.width);
-    frame.render_widget(Paragraph::new(lines).scroll((scroll, 0)), inner);
+    let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
+    *scroll = (*scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    frame.render_widget(Paragraph::new(lines).scroll((*scroll, 0)), inner);
 }
 
 fn build_menu_lines(selected_menu_item: usize, diagnosis_mode: bool) -> Vec<Line<'static>> {
@@ -697,8 +695,9 @@ mod tests {
                 (help::HELP_CONTENT, 8),
                 (&fixture, 0),
             ] {
+                let mut visible_scroll = scroll;
                 let buffer = terminal
-                    .draw(|frame| render_help_overlay(frame, area, scroll, text))?
+                    .draw(|frame| render_help_overlay(frame, area, &mut visible_scroll, text))?
                     .buffer;
                 let edge = area.right() - 1;
                 for row in area.y + 1..area.bottom() - 1 {
