@@ -298,12 +298,13 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
         return;
     };
     render_header(app, frame, *header_area);
-    reports::render_unified_report(
+    app.report_character_buttons = reports::render_unified_report(
         frame,
         *body_area,
         &app.stats,
         &mut app.report_scroll,
         &mut app.weekly_report_scroll,
+        app.report_character_count,
     );
     render_status_bar(app, frame, *status_area);
     render_reset_button(

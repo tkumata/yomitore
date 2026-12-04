@@ -61,6 +61,7 @@ fn update_at_startup(path: &Path, now: Timestamp) -> io::Result<TrainingStats> {
         badges,
         current_streak,
         buddy,
+        buddy_growth_updated,
         last_training_date,
         badges_reset_at,
     } = parse_history::<TrainingStats<MigrationResult>>(&contents)?;
@@ -75,6 +76,7 @@ fn update_at_startup(path: &Path, now: Timestamp) -> io::Result<TrainingStats> {
         badges,
         current_streak,
         buddy,
+        buddy_growth_updated,
         last_training_date,
         badges_reset_at,
     };
@@ -82,7 +84,9 @@ fn update_at_startup(path: &Path, now: Timestamp) -> io::Result<TrainingStats> {
     if reset {
         stats.reset_badges(now);
     }
+    stats.update_buddy_growth();
     if needs_migration || reset {
+        stats.refresh_badges();
         let updated = serde_json::to_vec_pretty(&stats)?;
         if needs_migration {
             backup_history(&target.with_added_extension("pre-v3"), &contents)?;
@@ -169,7 +173,6 @@ fn record_at(path: &Path, result: &TrainingResult) -> io::Result<TrainingStats> 
 
     let mut stats = read_current(path)?;
     let now = Timestamp::now();
-    stats.restore_derived_state(now);
     stats.add_result(result.clone(), now);
     write_history(
         path,
@@ -270,6 +273,7 @@ mod tests {
     fn evaluated_at(timestamp: Timestamp) -> TrainingResult {
         TrainingResult::new(
             timestamp,
+            400,
             RecordedOutcome::Evaluated {
                 evaluation: scores(),
             },
@@ -302,7 +306,7 @@ mod tests {
         let before = load_now(&path)?;
         assert_eq!(before.results.len(), 5);
         assert!(!before.badges.is_empty());
-        assert_eq!(before.buddy.level, 2);
+        assert_eq!((before.buddy.level, before.buddy.exp), (1, 5));
 
         let empty = reset_at(&path)?;
         assert!(empty.results.is_empty());
@@ -394,6 +398,7 @@ mod tests {
                 0,
                 TrainingResult::new(
                     last,
+                    0,
                     RecordedOutcome::Migrated(MigratedRecord {
                         outcome: MigratedOutcome::Outcome(outcome),
                     }),
@@ -403,7 +408,7 @@ mod tests {
             let contents = serde_json::to_vec(&original)?;
             fs::write(&path, &contents)?;
 
-            assert_eq!(load_at(&path, before)?.badges.len(), 2);
+            assert_eq!(load_at(&path, before)?.badges.len(), 1);
             assert_eq!(fs::read(&path)?, contents);
             let reset = load_at(&path, startup)?;
             assert!(reset.badges.is_empty());
@@ -434,13 +439,7 @@ mod tests {
                 .iter()
                 .map(|badge| &badge.badge_type)
                 .collect();
-            assert_eq!(
-                badge_types,
-                [
-                    &BadgeType::ConsecutiveStreak(5),
-                    &BadgeType::CumulativeMilestone(5),
-                ]
-            );
+            assert_eq!(badge_types, [&BadgeType::ConsecutiveStreak(5)]);
             assert_eq!(earned.results.len(), 12);
             let next_reset = new_evaluation.timestamp + SignedDuration::from_hours(168);
             assert!(load_at(&path, next_reset)?.badges.is_empty());
@@ -553,16 +552,14 @@ mod tests {
             saved.pointer("/results/4/evaluation"),
             Some(&json!(scores()))
         );
-        assert_eq!(saved.get("buddy"), Some(&json!({"level": 2, "exp": 1})));
-        assert_eq!(
-            saved.pointer("/badges/0/badge_type"),
-            Some(&json!({"ConsecutiveStreak": 5}))
-        );
+        assert_eq!(saved.get("buddy"), Some(&json!({"level": 1, "exp": 3})));
+        assert_eq!(saved.get("buddy_growth_updated"), Some(&json!(true)));
+        assert_eq!(saved.get("badges"), Some(&json!([])));
         assert!(
             migrated
                 .results
                 .iter()
-                .all(|result| result.timestamp == now)
+                .all(|result| result.timestamp == now && result.character_count == 0)
         );
         let outcomes: Vec<_> = migrated
             .results
@@ -586,7 +583,11 @@ mod tests {
         let loaded = load_now(&path)?;
         assert_eq!(loaded.results.len(), 6);
         assert_eq!(loaded.current_streak, 3);
-        assert_eq!(loaded.buddy.exp, 2);
+        assert_eq!(loaded.buddy.exp, 4);
+        assert_eq!(
+            loaded.results.last().map(|result| result.character_count),
+            Some(400)
+        );
         assert_eq!(fs::read(backup)?, original);
 
         let zone = TimeZone::UTC;
@@ -709,6 +710,43 @@ mod tests {
         clippy::panic_in_result_fn,
         reason = "Test assertions report the failed invariant"
     )]
+    fn migrated_v3_buddy_keeps_the_penalty_after_save_and_reload() -> io::Result<()> {
+        use jiff::SignedDuration;
+        use serde_json::json;
+
+        let dir = temp_dir()?;
+        let path = dir.join("stats.json");
+        let now = Timestamp::now();
+        let previous_session = now - SignedDuration::from_hours(73);
+        let record = json!({
+            "timestamp": previous_session,
+            "evaluation_version": "v3",
+            "outcome": "pass"
+        });
+        let original = serde_json::to_vec(&json!({
+            "results": vec![record; 60],
+            "buddy": {"level": 7, "exp": 2},
+            "last_training_date": previous_session,
+        }))?;
+        fs::write(&path, &original)?;
+
+        let initial = load_at(&path, now)?;
+        assert_eq!((initial.buddy.level, initial.buddy.exp), (2, 0));
+        assert_eq!(fs::read(&path)?, original);
+
+        record_at(&path, &evaluated_at(now))?;
+        let reloaded = load_now(&path)?;
+        assert_eq!((reloaded.buddy.level, reloaded.buddy.exp), (2, 1));
+        assert!(reloaded.buddy_growth_updated);
+        assert_eq!(reloaded.results.len(), 61);
+        Ok(())
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
     fn invalid_weighted_history_cannot_be_overwritten() -> io::Result<()> {
         use serde_json::json;
 
@@ -818,7 +856,7 @@ mod tests {
         assert_eq!(stats.badges_reset_at, Some(now));
         assert!(stats.badges.is_empty());
         assert_eq!(stats.current_streak, 2);
-        assert_eq!(stats.buddy.exp, 2);
+        assert_eq!(stats.buddy.exp, 3);
         Ok(())
     }
 

@@ -177,16 +177,17 @@
 
 **実装メソッド**:
 
-- `Buddy::add_exp()`: 経験値加算。5 exp でレベルアップ。
+- `TrainingStats::add_buddy_exp()` は、合格ごとに経験値を 1 加算する。
 - `TrainingStats::check_buddy_penalty()`: ペナルティ判定。最終トレーニングから3日経過でレベルダウン。
 - `get_buddy_ascii(level: u32) -> &'static str`: 500ms 間隔で切り替わるアニメーションフレームを返す。
-- バディの絵の下に、10 マスの棒と `現在値/必要値` を表示する。現在値が 5、必要値が 10 の場合は `[█████░░░░░] 5/10` と表示する。
+- バディの絵の下に、10 マスの棒と `現在値/必要値` を表示する。現在値が 15、必要値が 30 の場合は `[█████░░░░░] 15/30` と表示する。
 
 **ロジック**:
 
 - 合格時: `exp += 1`
-- レベルアップ: `exp >= 5` (Level 2の場合は `exp >= 10`) → `level += 1`, `exp = 0`
+- 必要経験値はレベル 1 と 2 で各 30、レベル 3 以降で 5 とする。必要値に達したらレベルを 1 上げ、経験値を 0 に戻す。
 - ペナルティ: `now - last_training_date >= 3 days` → `level -= 1` (if level > 1), `exp = 0`
+- 旧履歴のバディは、履歴全体の合格回数から新しい条件に換算する。次の履歴書き込みで `buddy_growth_updated` を保存する。
 
 ### 3.6. UI レンダリング (ui.rs, tui.rs)
 
@@ -253,9 +254,10 @@ app.terminal_height = frame.area().height;
 **定数定義**:
 
 ```rust
-const BADGE_INTERVAL: usize = 5;             // バッジ獲得間隔
-const MAX_CONSECUTIVE_STREAK: usize = 50;    // 最大連続正解
-const MAX_CUMULATIVE_MILESTONE: usize = 100; // 最大累積正解
+pub const STREAK_BADGE_INTERVAL: usize = 5;
+pub const CUMULATIVE_BADGE_INTERVAL: usize = 30;
+const MAX_CONSECUTIVE_STREAK: usize = 50;
+const MAX_CUMULATIVE_MILESTONE: usize = 100;
 ```
 
 **データ構造**:
@@ -266,7 +268,9 @@ pub struct TrainingStats {
     pub badges: Vec<Badge>,
     pub current_streak: usize,
     pub buddy: Buddy,
+    pub buddy_growth_updated: bool,
     pub last_training_date: Option<Timestamp>,
+    pub badges_reset_at: Option<Timestamp>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -283,6 +287,7 @@ impl Default for Buddy {
 
 pub struct TrainingResult {
     pub timestamp: Timestamp,
+    pub character_count: u16,
     evaluation_version: EvaluationVersion,
     pub outcome: RecordedOutcome,
 }
@@ -303,11 +308,18 @@ pub struct EvaluationScores<S = JevEvaluation> {
 **保存形式とバッジ**:
 
 - 成績履歴の各レコードは `evaluation_version: "v3"` と記録日時を持つ。新規の成績には評価の完了時刻を記録し、保存再試行でも同じ時刻を使う。
+- 新規の成績は、生成メニューで選択した文字数を `character_count` に保存する。文字数の項目がない成績は 0 字として読み込む。
 - v3 で採点したレコードは `evaluation` を持つ。評価には読解 3 項目、Noul の元値、総合得点、最終判定、フィードバックを保存する。
 - 移行したレコードは `outcome` を持つ。v1 は保存済みの `passed` を `pass` または `fail` に変換する。v2 は保存済みの最終判定を引き継ぐ。
 - アプリは起動時に v1・v2 を検出した場合、原本を `stats.json.pre-v3` に保存してから、`stats.json` を v3 に置き換える。移行とバッジのリセットが不要な場合は起動時の書き換えを省略する。
 - 移行に失敗した場合は元の履歴を保持する。アプリは理由を表示し、そのセッションの成績保存を停止する。
-- `TrainingStats::add_result` で v3 の結果を追加する。合格はバッジ用の連続正解数と累積正解数を増やし、5 の倍数でバッジを授与する。不合格は連続正解数をリセットする。要確認は連続正解数を維持する。
+- 合格で連続正解数と累積正解数を増やす。不合格で連続正解数を 0 に戻す。要確認では両方の数を維持する。
+- 正の 5 の倍数で連続正解バッジを授与する。正の 30 の倍数で累積正解バッジを授与する。上限は連続 50、累積 100 とする。
+- レポートを開くと、全体のバッジと正解数を表示する。文字数ボタンを押すと、その文字数の成績だけでバッジと正解数を集計する。
+- ボタンは「連続正解」の直上に並べ、反転色で表示する。ボタンの数字の両端とボタン間に半角空白を 1 個入れる。
+- 選択中のボタンは太字で表示する。選択中のボタンを再度押すと全体表示に戻る。確認ダイアログやヘルプを開いている間は切り替えない。
+- 連続正解数が正の場合は現在値を表示し、5 の倍数にだけ 🔥 を付ける。累積正解数は正の 30 の倍数のときだけ ⭐️ と現在値を表示する。
+- 獲得済みバッジは、現在の正解数とは別の行に表示する。
 - アプリは起動時に、最新の評価の `timestamp` から実時間で 168 時間以上経過していれば、両種類のバッジをリセットする。合格、不合格、要確認をすべて対象にする。評価履歴が空なら、リセットを行わない。
 - アプリはリセット時刻を履歴に保存する。以後、バッジの獲得と復元にはリセット時刻より後の評価を使う。成績レポートにはリセット前の評価も含める。
 - リセットを保存できない場合は元の履歴を保持する。アプリは理由を表示し、そのセッションの成績保存を停止する。

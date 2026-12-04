@@ -93,6 +93,8 @@ pub struct App {
     pub report_scroll: u16,
     pub weekly_report_scroll: u16,
     pub report_reset_choice: Option<ResetChoice>,
+    pub report_character_count: Option<u16>,
+    pub report_character_buttons: [Rect; MENU_OPTIONS.len()],
     pub should_quit: bool,
     pub evaluation_outcome: Option<Outcome>,
     pub show_evaluation_overlay: bool,
@@ -124,6 +126,8 @@ impl Default for App {
             report_scroll: 0,
             weekly_report_scroll: 0,
             report_reset_choice: None,
+            report_character_count: None,
+            report_character_buttons: [Rect::ZERO; MENU_OPTIONS.len()],
             should_quit: false,
             evaluation_outcome: None,
             show_evaluation_overlay: false,
@@ -181,6 +185,8 @@ impl App {
         self.report_scroll = 0;
         self.weekly_report_scroll = 0;
         self.report_reset_choice = None;
+        self.report_character_count = None;
+        self.report_character_buttons = [Rect::ZERO; MENU_OPTIONS.len()];
     }
 
     pub fn enter_settings_view(&mut self, groq_from_env: bool) {
