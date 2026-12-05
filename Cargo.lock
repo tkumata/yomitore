@@ -3138,7 +3138,7 @@ dependencies = [
 
 [[package]]
 name = "yomitore"
-version = "0.1.36"
+version = "0.1.37"
 dependencies = [
  "crossterm",
  "dirs",
