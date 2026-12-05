@@ -73,8 +73,8 @@ fn render_badge_section(
     character_count: Option<u16>,
 ) -> [Rect; MENU_OPTIONS.len()] {
     let progress = stats.badge_progress(character_count);
-    let is_filtered = character_count.is_some();
-    let streak = if progress.streak == 0 && !is_filtered {
+    let show_badge_counts = character_count.is_some() || stats.results.is_empty();
+    let streak = if progress.streak == 0 && !show_badge_counts {
         "連続正解:".to_string()
     } else {
         let icon = if progress.streak > 0 && progress.streak.is_multiple_of(STREAK_BADGE_INTERVAL) {
@@ -90,7 +90,7 @@ fn render_badge_section(
         Line::default(),
         Line::from(streak).yellow(),
     ];
-    if is_filtered {
+    if show_badge_counts {
         let consecutive = progress
             .badges
             .iter()
@@ -108,7 +108,7 @@ fn render_badge_section(
         lines.push(Line::from(format!("累積正解: {} ⭐️", progress.total_correct)).cyan());
     }
 
-    if !is_filtered {
+    if !show_badge_counts {
         let mut consecutive = vec![Span::raw("獲得済み (連続): ")];
         let mut cumulative = vec![Span::raw("獲得済み (累積): ")];
         for badge in progress.badges {
@@ -554,6 +554,30 @@ mod tests {
                     + "\n"
             })
             .collect()
+    }
+
+    #[test]
+    #[expect(
+        clippy::panic_in_result_fn,
+        reason = "Test assertions report the failed invariant"
+    )]
+    fn empty_report_displays_zero_streak_and_badge_counts() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut app = crate::app::App::default();
+        app.enter_report_view();
+        let mut terminal = Terminal::new(TestBackend::new(80, 24))?;
+        let report = terminal.draw(|frame| crate::ui::render(&mut app, frame))?;
+
+        let mut expected = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 64, 3));
+        let first_row = app.report_character_buttons[0].y + 1;
+        let labels = ["連続正解: 0", "獲得済み (連続): 0", "獲得済み (累積): 0"];
+        for (row, label) in (0..3).zip(labels) {
+            expected.set_string(0, row, label, Style::default());
+            let actual = (0..64).map(|column| report.buffer[(column, first_row + row)].symbol());
+            let expected_row = (0..64).map(|column| expected[(column, row)].symbol());
+            assert!(actual.eq(expected_row), "badge row must match {label}");
+        }
+        Ok(())
     }
 
     #[test]
