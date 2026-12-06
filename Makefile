@@ -7,7 +7,13 @@ lint:
 test:
 	cargo test --all-features
 
-check: fmt-check lint test
+deny:
+	cargo deny check
+
+check: fmt-check lint test deny
 
 build:
 	cargo build --all-features
+
+install:
+	cargo install --path . --locked

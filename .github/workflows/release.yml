@@ -69,7 +69,37 @@ jobs:
           ASSET: ${{ matrix.asset }}
         run: |
           cargo +stable build --release --locked --target "$TARGET"
-          tar -czf "$ASSET.tar.gz" -C "target/$TARGET/release" yomitore
+
+          package_dir=$(mktemp -d)
+          trap 'rm -rf "$package_dir"' EXIT
+          cp "target/$TARGET/release/yomitore" LICENSE "$package_dir/"
+
+          cargo +stable metadata --locked --format-version 1 --filter-platform "$TARGET" |
+            jq -r '.packages[]
+              | select((.license // "") | test("(^|[[:space:](])MPL-2[.]0($|[[:space:)])"))
+              | [.name, .version, .manifest_path, (.source // "local")] | @tsv' > "$package_dir/mpl-packages.tsv"
+
+          mkdir "$package_dir/third-party-sources"
+          notice="$package_dir/third-party-sources/README.txt"
+          cat > "$notice" <<'EOF'
+          Source code for dependencies that declare the Mozilla Public License 2.0
+          is available in the directories listed below. Each directory contains
+          the dependency source and its original license notices.
+
+          Mozilla Public License 2.0: https://www.mozilla.org/MPL/2.0/
+          EOF
+          while IFS=$'\t' read -r name version manifest source; do
+            if [[ "$source" != 'registry+https://github.com/rust-lang/crates.io-index' ]]; then
+              echo "Cannot package MPL 2.0 source for $name $version from $source" >&2
+              exit 1
+            fi
+            destination="$package_dir/third-party-sources/$name-$version"
+            mkdir "$destination"
+            cp -R "${manifest%/*}/." "$destination/"
+            printf '\n%s %s: %s-%s/\n' "$name" "$version" "$name" "$version" >> "$notice"
+          done < "$package_dir/mpl-packages.tsv"
+
+          tar -czf "$ASSET.tar.gz" -C "$package_dir" yomitore LICENSE third-party-sources
 
       - uses: actions/upload-artifact@v7
         with:
@@ -124,7 +154,8 @@ jobs:
           fi
 
           if [[ "$state" == missing ]]; then
-            gh release create "$VERSION" --target "$GITHUB_SHA" --title "Release $VERSION" --notes "" --draft
+            gh release create "$VERSION" --target "$GITHUB_SHA" --title "Release $VERSION" \
+              --notes 'MPL 2.0 dependency sources and license notices are included in each binary archive under third-party-sources/.' --draft
           fi
           gh release upload "$VERSION" "$linux" "$macos" --clobber
           gh release edit "$VERSION" --target "$GITHUB_SHA" --draft=false
