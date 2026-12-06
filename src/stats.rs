@@ -630,32 +630,21 @@ mod tests {
     #[test]
     fn test_buddy_growth() {
         let mut stats = TrainingStats::default();
-        assert_eq!(stats.buddy.level, 1);
-        assert_eq!(stats.buddy.exp, 0);
+        assert_eq!((stats.buddy.level, stats.buddy.exp), (1, 0));
 
-        for _ in 0..29 {
+        for level in 1..=2 {
+            for _ in 0..29 {
+                add_outcome(&mut stats, PASS);
+            }
+            assert_eq!((stats.buddy.level, stats.buddy.exp), (level, 29));
             add_outcome(&mut stats, PASS);
+            assert_eq!((stats.buddy.level, stats.buddy.exp), (level + 1, 0));
         }
-        assert_eq!((stats.buddy.level, stats.buddy.exp), (1, 29));
-        add_outcome(&mut stats, PASS);
-        assert_eq!(stats.buddy.level, 2);
-        assert_eq!(stats.buddy.exp, 0);
-
-        for _ in 0..29 {
-            add_outcome(&mut stats, PASS);
-        }
-        assert_eq!(stats.buddy.level, 2);
-        assert_eq!(stats.buddy.exp, 29);
-
-        add_outcome(&mut stats, PASS);
-        assert_eq!(stats.buddy.level, 3);
-        assert_eq!(stats.buddy.exp, 0);
 
         for _ in 0..4 {
             add_outcome(&mut stats, PASS);
         }
-        assert_eq!(stats.buddy.level, 3);
-        assert_eq!(stats.buddy.exp, 4);
+        assert_eq!((stats.buddy.level, stats.buddy.exp), (3, 4));
 
         add_outcome(&mut stats, FAIL);
         assert_eq!(stats.buddy.exp, 4);

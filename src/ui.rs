@@ -1,4 +1,6 @@
-use crate::app::{App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, ViewMode};
+use crate::app::{
+    App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, SettingsState, ViewMode,
+};
 use crate::evaluation::{FEEDBACK_LABELS, JevEvaluation, Judgment, Outcome, SCORE_LABELS};
 use crate::help;
 use crate::reports;
@@ -298,8 +300,10 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
         frame,
         *body_area,
         &app.stats,
-        &mut app.report_scroll,
-        &mut app.weekly_report_scroll,
+        &mut reports::ReportScroll {
+            daily: &mut app.report_scroll,
+            weekly: &mut app.weekly_report_scroll,
+        },
         app.report_character_count,
     );
     render_status_bar(app, frame, *status_area);
@@ -451,6 +455,21 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
         return;
     }
 
+    let mut lines = render_settings_fields(frame, inner, settings);
+    lines.extend([
+        settings_buttons(settings.focus),
+        Line::from("Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル"),
+        Line::from("空欄のまま保存すると、現在のキーを保持します。"),
+        Line::from(app.status_message.as_str()),
+    ]);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn render_settings_fields(
+    frame: &mut Frame,
+    inner: Rect,
+    settings: &SettingsState,
+) -> Vec<Line<'static>> {
     let groq_state = if settings.groq_from_env {
         "GROQ_API_KEY 環境変数を使用中"
     } else if settings.groq_saved {
@@ -505,25 +524,22 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
         lines.push(Line::from(mask));
         lines.push(Line::default());
     }
+    lines
+}
 
+fn settings_buttons(focused: SettingsFocus) -> Line<'static> {
     let button = |label, focus| {
         let mut style = Style::default().add_modifier(Modifier::REVERSED);
-        if settings.focus == focus {
+        if focused == focus {
             style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         }
         Span::styled(label, style)
     };
-    lines.extend([
-        Line::from(vec![
-            button(" Save ", SettingsFocus::Save),
-            Span::raw(" "),
-            button(" Cancel ", SettingsFocus::Cancel),
-        ]),
-        Line::from("Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル"),
-        Line::from("空欄のまま保存すると、現在のキーを保持します。"),
-        Line::from(app.status_message.as_str()),
-    ]);
-    frame.render_widget(Paragraph::new(lines), inner);
+    Line::from(vec![
+        button(" Save ", SettingsFocus::Save),
+        Span::raw(" "),
+        button(" Cancel ", SettingsFocus::Cancel),
+    ])
 }
 
 fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: &mut u16, help_content: &str) {
@@ -595,7 +611,7 @@ fn build_menu_option_line(label: String, is_selected: bool) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::backend::TestBackend;
+    use ratatui::{backend::TestBackend, buffer::Buffer};
 
     #[test]
     #[expect(
@@ -658,11 +674,7 @@ mod tests {
                     probability_color,
                 ),
             ] {
-                for (offset, digit) in (0..).zip(value.chars()) {
-                    let cell = &buffer[(x + offset, y)];
-                    assert_eq!(cell.symbol(), digit.to_string());
-                    assert_eq!(cell.fg, color);
-                }
+                assert_digit_colors(buffer, (x, y), value, color);
             }
             let score_unit = &buffer[(score_x + u16::try_from(score.len())?, inner.y)];
             assert_eq!(score_unit.symbol(), "点");
@@ -674,6 +686,14 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn assert_digit_colors(buffer: &Buffer, (x, y): (u16, u16), value: &str, color: Color) {
+        for (offset, digit) in (0..).zip(value.chars()) {
+            let cell = &buffer[(x + offset, y)];
+            assert_eq!(cell.symbol(), digit.to_string());
+            assert_eq!(cell.fg, color);
+        }
     }
 
     #[test]
@@ -705,15 +725,7 @@ mod tests {
                     assert!(buffer[(edge - 1, row)].symbol().cell_width() <= 1);
                 }
                 if text == fixture {
-                    let bold = &buffer[(area.x + 3, area.y + 1)];
-                    assert_eq!(bold.symbol(), "a");
-                    assert!(bold.modifier.contains(Modifier::BOLD));
-                    assert_eq!(buffer[(area.x + 1, area.y + 1)].symbol(), " ");
-                    let underlined = &buffer[(area.x + 1, area.y + 2)];
-                    assert_eq!(underlined.symbol(), "を");
-                    assert!(underlined.modifier.contains(Modifier::UNDERLINED));
-                    assert!(!underlined.modifier.contains(Modifier::BOLD));
-                    assert_eq!(buffer[(area.x + 1, area.y + 3)].symbol(), "末");
+                    assert_wrapped_help_styles(buffer, area);
                 } else if scroll == 0 {
                     assert!(buffer.content().iter().any(|cell| {
                         cell.symbol() == "概" && cell.modifier.contains(Modifier::BOLD)
@@ -722,6 +734,18 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    fn assert_wrapped_help_styles(buffer: &Buffer, area: Rect) {
+        let bold = &buffer[(area.x + 3, area.y + 1)];
+        assert_eq!(bold.symbol(), "a");
+        assert!(bold.modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(area.x + 1, area.y + 1)].symbol(), " ");
+        let underlined = &buffer[(area.x + 1, area.y + 2)];
+        assert_eq!(underlined.symbol(), "を");
+        assert!(underlined.modifier.contains(Modifier::UNDERLINED));
+        assert!(!underlined.modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(area.x + 1, area.y + 3)].symbol(), "末");
     }
 
     #[test]
