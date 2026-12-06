@@ -99,10 +99,13 @@ Groq キーは以下の方法でも設定できます。環境変数が設定フ
 ## インストール
 
 ```sh
-cargo install --path .
+cargo install deny --locked
+make install
 ```
 
 `~/.cargo/bin` にインストールされます。
+
+GitHub Releases の配布アーカイブには、MPL 2.0 を宣言する crates.io の依存クレートのソースとライセンス情報を同梱します。同梱したクレートとバージョンは `third-party-sources/README.txt` で確認できます。MPL 2.0 の許可が必要なクレートを追加または更新するときは、[`deny.toml`](./deny.toml) の例外に対象のクレートとバージョンを指定してください。
 
 ## 操作方法
 
