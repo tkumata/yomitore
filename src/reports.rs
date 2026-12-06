@@ -1,6 +1,6 @@
 use crate::app::MENU_OPTIONS;
 use crate::evaluation::SCORE_LABELS;
-use crate::models::{BadgeType, DailyStats, WeeklyStats};
+use crate::models::{BadgeType, Buddy, DailyStats, WeeklyStats};
 use crate::stats::{
     CUMULATIVE_BADGE_INTERVAL, STREAK_BADGE_INTERVAL, TrainingStats, required_exp_for_level,
 };
@@ -191,17 +191,19 @@ fn render_evaluation_summary(
     lines
 }
 
+pub struct ReportScroll<'a> {
+    pub daily: &'a mut u16,
+    pub weekly: &'a mut u16,
+}
+
 pub fn render_unified_report(
     frame: &mut Frame,
     area: Rect,
     stats: &TrainingStats,
-    daily_scroll: &mut u16,
-    weekly_scroll: &mut u16,
+    scroll: &mut ReportScroll<'_>,
     character_count: Option<u16>,
 ) -> [Rect; MENU_OPTIONS.len()] {
     let now = Timestamp::now();
-    let zone = TimeZone::system();
-    let today = zone.to_datetime(now).date();
     let block = Block::default().title("レポート (r: 閉じる)");
 
     let inner = block.inner(area);
@@ -225,15 +227,31 @@ pub fn render_unified_report(
 
     let buttons = render_badge_section(frame, *badge_area, stats, character_count);
 
-    let buddy_block = Block::default()
-        .title(format!("バディ Lv.{}", stats.buddy.level))
-        .borders(Borders::ALL);
-    let buddy_inner = buddy_block.inner(*buddy_area);
-    frame.render_widget(buddy_block, *buddy_area);
+    render_buddy_section(frame, *buddy_area, &stats.buddy);
 
-    let buddy_ascii = get_buddy_ascii(stats.buddy.level);
-    let required_exp = required_exp_for_level(stats.buddy.level);
-    let exp = stats.buddy.exp;
+    let horizontal_layout = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+        .split(*bottom_area);
+    let [monthly_area, weekly_area] = horizontal_layout.as_ref() else {
+        return buttons;
+    };
+
+    render_daily_section(frame, *monthly_area, stats, now, scroll.daily);
+    render_weekly_section(frame, *weekly_area, stats, now, scroll.weekly);
+    buttons
+}
+
+fn render_buddy_section(frame: &mut Frame, area: Rect, buddy: &Buddy) {
+    let buddy_block = Block::default()
+        .title(format!("バディ Lv.{}", buddy.level))
+        .borders(Borders::ALL);
+    let buddy_inner = buddy_block.inner(area);
+    frame.render_widget(buddy_block, area);
+
+    let buddy_ascii = get_buddy_ascii(buddy.level);
+    let required_exp = required_exp_for_level(buddy.level);
+    let exp = buddy.exp;
     let filled = exp.min(required_exp) * BUDDY_EXP_BAR_WIDTH / required_exp;
     let progress = "█".repeat(filled as usize);
     let remaining = "░".repeat((BUDDY_EXP_BAR_WIDTH - filled) as usize);
@@ -248,23 +266,25 @@ pub fn render_unified_report(
     buddy_text.lines.push(exp_line);
     let buddy_paragraph = Paragraph::new(buddy_text);
     frame.render_widget(buddy_paragraph, buddy_inner);
+}
 
-    let horizontal_layout = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
-        .split(*bottom_area);
-    let [monthly_area, weekly_area] = horizontal_layout.as_ref() else {
-        return buttons;
-    };
-
+fn render_daily_section(
+    frame: &mut Frame,
+    area: Rect,
+    stats: &TrainingStats,
+    now: Timestamp,
+    daily_scroll: &mut u16,
+) {
+    let zone = TimeZone::system();
+    let today = zone.to_datetime(now).date();
     let days = daily_report_days(today);
     let daily_stats = stats.get_daily_stats(days, today, &zone);
     let monthly_block = Block::default()
         .title(format!("日次 (過去{DAILY_REPORT_MONTHS}か月)"))
         .title_bottom(Line::from(" ↑/↓・k/j ").right_aligned())
         .borders(Borders::ALL);
-    let monthly_inner = monthly_block.inner(*monthly_area);
-    frame.render_widget(monthly_block, *monthly_area);
+    let monthly_inner = monthly_block.inner(area);
+    frame.render_widget(monthly_block, area);
     let mut lines = render_evaluation_summary(stats, days, today, &zone);
     lines.push(Line::default());
     let heatmap =
@@ -278,12 +298,20 @@ pub fn render_unified_report(
         Paragraph::new(lines).scroll((*daily_scroll, 0)),
         monthly_inner,
     );
+}
 
+fn render_weekly_section(
+    frame: &mut Frame,
+    area: Rect,
+    stats: &TrainingStats,
+    now: Timestamp,
+    weekly_scroll: &mut u16,
+) {
     let weekly_stats = stats.get_weekly_stats(WEEKS_TO_SHOW, now);
     let mut weekly_block = Block::default()
         .title(format!("週次 (過去{WEEKS_TO_SHOW}週)"))
         .borders(Borders::ALL);
-    let weekly_inner = weekly_block.inner(*weekly_area);
+    let weekly_inner = weekly_block.inner(area);
     let chart = create_bar_chart_without_badges(&weekly_stats, usize::from(weekly_inner.width));
     let max_scroll = chart
         .height()
@@ -292,10 +320,9 @@ pub fn render_unified_report(
     if max_scroll > 0 {
         weekly_block = weekly_block.title_bottom(Line::from(" Shift+↑/↓ ").right_aligned());
     }
-    frame.render_widget(weekly_block, *weekly_area);
+    frame.render_widget(weekly_block, area);
     let paragraph = Paragraph::new(chart).scroll((*weekly_scroll, 0));
     frame.render_widget(paragraph, weekly_inner);
-    buttons
 }
 
 fn daily_report_days(today: Date) -> usize {
@@ -587,38 +614,21 @@ mod tests {
     )]
     fn report_displays_scores_on_separate_rows_and_scrolls()
     -> Result<(), Box<dyn std::error::Error>> {
-        let now = Timestamp::now();
-        let mut stats: TrainingStats = serde_json::from_value(serde_json::json!({
-            "results": [{
-                "timestamp": now - jiff::SignedDuration::from_hours(12),
-                "evaluation_version": "v3",
-                "outcome": "pass"
-            }]
-        }))?;
-        let mut scores =
-            crate::evaluation::parse_jev_response(&crate::evaluation::tests::response())
-                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
-        scores.critical_error = 0.5;
-        let evaluation = crate::models::EvaluationScores {
-            total_score: scores.total_score(),
-            scores,
-            judgment: crate::evaluation::Judgment::Review,
-            improvements: ["a".into(), "b".into(), "c".into()],
-        };
-        for age_days in [390, 330, 0] {
-            stats.results.push(crate::models::TrainingResult::new(
-                now - jiff::SignedDuration::from_hours(age_days * 24),
-                0,
-                crate::models::RecordedOutcome::Evaluated {
-                    evaluation: evaluation.clone(),
-                },
-            ));
-        }
+        let stats = report_score_history()?;
         let mut terminal = Terminal::new(TestBackend::new(120, 45))?;
         let mut scroll = 0;
         let mut weekly_scroll = u16::MAX;
         let render = |frame: &mut Frame, scroll: &mut u16, weekly: &mut u16| {
-            render_unified_report(frame, frame.area(), &stats, scroll, weekly, None);
+            render_unified_report(
+                frame,
+                frame.area(),
+                &stats,
+                &mut ReportScroll {
+                    daily: scroll,
+                    weekly,
+                },
+                None,
+            );
         };
         let completed = terminal.draw(|frame| render(frame, &mut scroll, &mut weekly_scroll))?;
         assert_eq!(
@@ -666,20 +676,52 @@ mod tests {
         assert!(monthly_rows.windows(3).any(|rows| matches!(rows, [
             saturday, "", legend
         ] if saturday.starts_with('土') && legend.starts_with("■なし"))));
-        let mut terminal = Terminal::new(TestBackend::new(80, 17))?;
+        // Leave room for all seven weekdays, the blank row, and the two legend rows.
+        let mut terminal = Terminal::new(TestBackend::new(80, 19))?;
         scroll = u16::MAX;
         let completed = terminal.draw(|frame| render(frame, &mut scroll, &mut weekly_scroll))?;
         assert!(scroll > 0 && scroll < u16::MAX);
+        let rendered = rendered_text(completed.buffer, 80);
         assert_eq!(
             cyan_heatmap_cells(completed.buffer),
             2,
-            "the wrapped heatmap should show today's record and the legend at the bottom"
+            "the wrapped heatmap should show today's record and the legend at the bottom\n{rendered}"
         );
-        let rendered = rendered_text(completed.buffer, 80);
         assert!(rendered.contains("■要確認"), "{rendered}");
         assert!(rendered.contains("バディLv.1"), "{rendered}");
         assert!(rendered.contains("│0/30│"), "{rendered}");
         Ok(())
+    }
+
+    fn report_score_history() -> Result<TrainingStats, Box<dyn std::error::Error>> {
+        let now = Timestamp::now();
+        let mut stats: TrainingStats = serde_json::from_value(serde_json::json!({
+            "results": [{
+                "timestamp": now - jiff::SignedDuration::from_hours(12),
+                "evaluation_version": "v3",
+                "outcome": "pass"
+            }]
+        }))?;
+        let mut scores =
+            crate::evaluation::parse_jev_response(&crate::evaluation::tests::response())
+                .map_err(|error| std::io::Error::other(format!("{error:?}")))?;
+        scores.critical_error = 0.5;
+        let evaluation = crate::models::EvaluationScores {
+            total_score: scores.total_score(),
+            scores,
+            judgment: crate::evaluation::Judgment::Review,
+            improvements: ["a".into(), "b".into(), "c".into()],
+        };
+        for age_days in [390, 330, 0] {
+            stats.results.push(crate::models::TrainingResult::new(
+                now - jiff::SignedDuration::from_hours(age_days * 24),
+                0,
+                crate::models::RecordedOutcome::Evaluated {
+                    evaluation: evaluation.clone(),
+                },
+            ));
+        }
+        Ok(stats)
     }
 
     #[test]

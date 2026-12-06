@@ -311,18 +311,21 @@ mod tests {
         let empty = reset_at(&path)?;
         assert!(empty.results.is_empty());
         let reloaded = load_now(&path)?;
-        assert!(reloaded.results.is_empty());
-        assert!(reloaded.badges.is_empty());
-        assert_eq!(reloaded.current_streak, 0);
-        assert_eq!(reloaded.buddy.level, 1);
-        assert_eq!(reloaded.buddy.exp, 0);
-        assert_eq!(reloaded.last_training_date, None);
-        assert_eq!(reloaded.badges_reset_at, None);
+        assert_reset_stats(&reloaded);
         assert!(!backup.exists());
         assert_eq!(fs::read(&config)?, b"settings");
         reset_at(&path)?;
         assert_eq!(record_score(&path)?.results.len(), 1);
         Ok(())
+    }
+
+    fn assert_reset_stats(reloaded: &TrainingStats) {
+        assert!(reloaded.results.is_empty());
+        assert!(reloaded.badges.is_empty());
+        assert_eq!(reloaded.current_streak, 0);
+        assert_eq!((reloaded.buddy.level, reloaded.buddy.exp), (1, 0));
+        assert_eq!(reloaded.last_training_date, None);
+        assert_eq!(reloaded.badges_reset_at, None);
     }
 
     #[test]
@@ -379,7 +382,7 @@ mod tests {
     fn resets_badges_at_168_hours_and_earns_them_again_after_restart()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::evaluation::Outcome;
-        use crate::models::{BadgeType, MigratedOutcome, MigratedRecord};
+        use crate::models::{MigratedOutcome, MigratedRecord};
         use jiff::SignedDuration;
 
         let dir = temp_dir()?;
@@ -423,28 +426,36 @@ mod tests {
                 serde_json::to_value(&original.results)?
             );
 
-            let delayed = record_at(&path, &evaluated_at(earlier))?;
-            assert_eq!(delayed.current_streak, 0);
-            let new_evaluation = evaluated_at(startup + SignedDuration::from_hours(1));
-            for streak in 1..5 {
-                let saved = record_at(&path, &new_evaluation)?;
-                assert_eq!(saved.current_streak, streak);
-                assert!(saved.badges.is_empty());
-            }
-            record_at(&path, &new_evaluation)?;
-            let earned = load_at(&path, new_evaluation.timestamp)?;
-            assert_eq!(earned.current_streak, 5);
-            let badge_types: Vec<_> = earned
-                .badges
-                .iter()
-                .map(|badge| &badge.badge_type)
-                .collect();
-            assert_eq!(badge_types, [&BadgeType::ConsecutiveStreak(5)]);
-            assert_eq!(earned.results.len(), 12);
-            let next_reset = new_evaluation.timestamp + SignedDuration::from_hours(168);
-            assert!(load_at(&path, next_reset)?.badges.is_empty());
+            assert_badges_can_be_earned_again(&path, earlier, startup);
         }
         Ok(())
+    }
+
+    fn assert_badges_can_be_earned_again(path: &Path, earlier: Timestamp, startup: Timestamp) {
+        use crate::models::BadgeType;
+        use jiff::SignedDuration;
+
+        let delayed = record_at(path, &evaluated_at(earlier)).expect("record delayed evaluation");
+        assert_eq!(delayed.current_streak, 0);
+        let new_evaluation = evaluated_at(startup + SignedDuration::from_hours(1));
+        for streak in 1..5 {
+            let saved = record_at(path, &new_evaluation).expect("record new evaluation");
+            assert_eq!(saved.current_streak, streak);
+            assert!(saved.badges.is_empty());
+        }
+        record_at(path, &new_evaluation).expect("record new evaluation");
+        let earned = load_at(path, new_evaluation.timestamp).expect("load newly earned badge");
+        assert_eq!(earned.current_streak, 5);
+        let badge_types: Vec<_> = earned
+            .badges
+            .iter()
+            .map(|badge| &badge.badge_type)
+            .collect();
+        assert_eq!(badge_types, [&BadgeType::ConsecutiveStreak(5)]);
+        assert_eq!(earned.results.len(), 12);
+        let next_reset = new_evaluation.timestamp + SignedDuration::from_hours(168);
+        let next = load_at(path, next_reset).expect("load stats at the next reset");
+        assert!(next.badges.is_empty());
     }
 
     #[test]
@@ -513,9 +524,7 @@ mod tests {
     )]
     fn mixed_history_migrates_once_and_preserves_original_and_counts() -> io::Result<()> {
         use crate::evaluation::Outcome;
-        use crate::stats_analysis::get_recent_evaluation_summary;
-        use jiff::tz::TimeZone;
-        use serde_json::{Value, json};
+        use serde_json::Value;
 
         let dir = temp_dir()?;
         let path = dir.join("stats.json");
@@ -531,30 +540,7 @@ mod tests {
 
         let updated = fs::read(&path)?;
         let saved: Value = serde_json::from_slice(&updated)?;
-        for index in 0..migrated.results.len() {
-            assert_eq!(
-                saved.pointer(&format!("/results/{index}/evaluation_version")),
-                Some(&json!("v3"))
-            );
-        }
-        for (index, outcome) in ["pass", "fail", "review", "good"].into_iter().enumerate() {
-            assert_eq!(
-                saved.pointer(&format!("/results/{index}/outcome")),
-                Some(&json!(outcome))
-            );
-            assert!(
-                saved
-                    .pointer(&format!("/results/{index}/evaluation"))
-                    .is_none()
-            );
-        }
-        assert_eq!(
-            saved.pointer("/results/4/evaluation"),
-            Some(&json!(scores()))
-        );
-        assert_eq!(saved.get("buddy"), Some(&json!({"level": 1, "exp": 3})));
-        assert_eq!(saved.get("buddy_growth_updated"), Some(&json!(true)));
-        assert_eq!(saved.get("badges"), Some(&json!([])));
+        assert_migrated_history_json(&saved, migrated.results.len());
         assert!(
             migrated
                 .results
@@ -590,14 +576,55 @@ mod tests {
         );
         assert_eq!(fs::read(backup)?, original);
 
+        assert_migrated_history_counts(&migrated, &loaded, now);
+        Ok(())
+    }
+
+    fn assert_migrated_history_json(saved: &serde_json::Value, result_count: usize) {
+        use serde_json::json;
+
+        for index in 0..result_count {
+            assert_eq!(
+                saved.pointer(&format!("/results/{index}/evaluation_version")),
+                Some(&json!("v3"))
+            );
+        }
+        for (index, outcome) in ["pass", "fail", "review", "good"].into_iter().enumerate() {
+            assert_eq!(
+                saved.pointer(&format!("/results/{index}/outcome")),
+                Some(&json!(outcome))
+            );
+            assert!(
+                saved
+                    .pointer(&format!("/results/{index}/evaluation"))
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            saved.pointer("/results/4/evaluation"),
+            Some(&json!(scores()))
+        );
+        assert_eq!(saved.get("buddy"), Some(&json!({"level": 1, "exp": 3})));
+        assert_eq!(saved.get("buddy_growth_updated"), Some(&json!(true)));
+        assert_eq!(saved.get("badges"), Some(&json!([])));
+    }
+
+    fn assert_migrated_history_counts(
+        migrated: &TrainingStats,
+        loaded: &TrainingStats,
+        now: Timestamp,
+    ) {
+        use crate::stats_analysis::get_recent_evaluation_summary;
+        use jiff::tz::TimeZone;
+
         let zone = TimeZone::UTC;
         let day = zone.to_datetime(now).date();
         let today = zone.to_datetime(Timestamp::now()).date();
         let score_count = |stats: &TrainingStats| {
             get_recent_evaluation_summary(&stats.results, 2, today, &zone).count
         };
-        assert_eq!(score_count(&migrated), 1);
-        assert_eq!(score_count(&loaded), 2);
+        assert_eq!(score_count(migrated), 1);
+        assert_eq!(score_count(loaded), 2);
         let daily = migrated.get_daily_stats(2, today, &zone);
         assert_eq!(
             daily
@@ -614,7 +641,6 @@ mod tests {
             )),
             Some((4, 1, 1))
         );
-        Ok(())
     }
 
     #[test]

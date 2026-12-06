@@ -193,57 +193,9 @@ fn handle_summary_key(input: &mut TextArea<'_>, key: event::KeyEvent) {
         (KeyCode::Home | KeyCode::End, modifiers)
             if modifiers.difference(control | shift).is_empty() =>
         {
-            let home = key.code == KeyCode::Home;
-            let target = if modifiers.contains(control) {
-                if home {
-                    CursorMove::Top
-                } else {
-                    CursorMove::Bottom
-                }
-            } else {
-                summary_row_end(input, home)
-            };
-            if modifiers.contains(shift) {
-                if !input.is_selecting() {
-                    input.start_selection();
-                }
-            } else {
-                input.cancel_selection();
-            }
-            input.move_cursor(target);
+            move_summary_to_end(input, key);
         }
-        (KeyCode::Char('a'), modifiers) if modifiers == control => input.select_all(),
-        (KeyCode::Char('c'), modifiers) if modifiers == control => {
-            let selected = input
-                .selection_range()
-                .map_or_else(String::new, |(start, end)| {
-                    selected_summary_text(input, start, end)
-                });
-            input.set_yank_text(selected);
-        }
-        (KeyCode::Char('x'), modifiers) if modifiers == control => {
-            if !input.cut() {
-                input.set_yank_text(String::new());
-            }
-        }
-        (KeyCode::Char('v'), modifiers) if modifiers == control => {
-            input.paste();
-        }
-        (KeyCode::Char('d'), modifiers) if modifiers == control => {
-            duplicate_summary_text(input);
-        }
-        (KeyCode::Char('y'), modifiers) if modifiers == control => {
-            let row = input.cursor().0;
-            if let Some(line) = input.lines().get(row) {
-                let line_len = line.chars().count() + usize::from(row + 1 < input.lines().len());
-                input.cancel_selection();
-                input.move_cursor(CursorMove::Head);
-                input.delete_str(line_len);
-            }
-        }
-        (KeyCode::Char('z'), modifiers) if modifiers == control => {
-            input.undo();
-        }
+        (KeyCode::Char(ch), KeyModifiers::CONTROL) => handle_summary_control(input, ch),
         (KeyCode::Char('Z' | 'z'), modifiers) if modifiers == control | shift => {
             input.redo();
         }
@@ -280,6 +232,63 @@ fn handle_summary_key(input: &mut TextArea<'_>, key: event::KeyEvent) {
             modifiers,
         ) if modifiers.difference(shift).is_empty() => {
             input.input(key);
+        }
+        _ => {}
+    }
+}
+
+fn move_summary_to_end(input: &mut TextArea<'_>, key: event::KeyEvent) {
+    let home = key.code == KeyCode::Home;
+    let target = if key.modifiers.contains(KeyModifiers::CONTROL) {
+        if home {
+            CursorMove::Top
+        } else {
+            CursorMove::Bottom
+        }
+    } else {
+        summary_row_end(input, home)
+    };
+    if !key.modifiers.contains(KeyModifiers::SHIFT) {
+        input.cancel_selection();
+    } else if !input.is_selecting() {
+        input.start_selection();
+    }
+    input.move_cursor(target);
+}
+
+fn handle_summary_control(input: &mut TextArea<'_>, ch: char) {
+    match ch {
+        'a' => input.select_all(),
+        'c' => {
+            let selected = input
+                .selection_range()
+                .map_or_else(String::new, |(start, end)| {
+                    selected_summary_text(input, start, end)
+                });
+            input.set_yank_text(selected);
+        }
+        'x' => {
+            if !input.cut() {
+                input.set_yank_text(String::new());
+            }
+        }
+        'v' => {
+            input.paste();
+        }
+        'd' => {
+            duplicate_summary_text(input);
+        }
+        'y' => {
+            let row = input.cursor().0;
+            if let Some(line) = input.lines().get(row) {
+                let line_len = line.chars().count() + usize::from(row + 1 < input.lines().len());
+                input.cancel_selection();
+                input.move_cursor(CursorMove::Head);
+                input.delete_str(line_len);
+            }
+        }
+        'z' => {
+            input.undo();
         }
         _ => {}
     }
@@ -593,6 +602,7 @@ mod tests {
     use ratatui::{
         Terminal,
         backend::{Backend, TestBackend},
+        buffer::Buffer,
         crossterm::event::KeyEvent,
         style::Modifier,
         text::Text,
@@ -666,28 +676,7 @@ mod tests {
 
         handle_key_event(&mut app, help);
         assert_eq!(app.help_scroll, Some(0));
-        let overlay = terminal.draw(|frame| ui::render(&mut app, frame))?;
-        assert!(overlay.buffer[(0, 0)].modifier.contains(Modifier::DIM));
-        let initial = overlay.buffer.clone();
-        let area = app.calculate_overlay_area();
-        let scroll = |kind| MouseEvent {
-            kind,
-            column: area.x + 1,
-            row: area.y + 1,
-            modifiers: KeyModifiers::NONE,
-        };
-        handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollDown));
-        assert_eq!(app.help_scroll, Some(1));
-        let shifted = terminal.draw(|frame| ui::render(&mut app, frame))?;
-        assert_ne!(shifted.buffer, &initial);
-        for column in area.x + 1..area.right() - 1 {
-            assert_eq!(
-                shifted.buffer[(column, area.y + 1)],
-                initial[(column, area.y + 2)]
-            );
-        }
-        handle_mouse_event(&mut app, scroll(MouseEventKind::ScrollUp));
-        assert_eq!(app.help_scroll, Some(0));
+        assert_report_help_mouse_scroll(&mut app, &mut terminal);
         handle_key_event(&mut app, key(KeyCode::Down));
         assert_eq!(app.help_scroll, Some(1));
         handle_key_event(&mut app, key(KeyCode::Up));
@@ -704,6 +693,35 @@ mod tests {
         let report = terminal.draw(|frame| ui::render(&mut app, frame))?;
         assert!(!report.buffer[(0, 0)].modifier.contains(Modifier::DIM));
         Ok(())
+    }
+
+    fn assert_report_help_mouse_scroll(app: &mut App, terminal: &mut Terminal<TestBackend>) {
+        let overlay = terminal
+            .draw(|frame| ui::render(app, frame))
+            .expect("draw report help");
+        assert!(overlay.buffer[(0, 0)].modifier.contains(Modifier::DIM));
+        let initial = overlay.buffer.clone();
+        let area = app.calculate_overlay_area();
+        let scroll = |kind| MouseEvent {
+            kind,
+            column: area.x + 1,
+            row: area.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(app, scroll(MouseEventKind::ScrollDown));
+        assert_eq!(app.help_scroll, Some(1));
+        let shifted = terminal
+            .draw(|frame| ui::render(app, frame))
+            .expect("draw scrolled report help");
+        assert_ne!(shifted.buffer, &initial);
+        for column in area.x + 1..area.right() - 1 {
+            assert_eq!(
+                shifted.buffer[(column, area.y + 1)],
+                initial[(column, area.y + 2)]
+            );
+        }
+        handle_mouse_event(app, scroll(MouseEventKind::ScrollUp));
+        assert_eq!(app.help_scroll, Some(0));
     }
 
     #[test]
@@ -733,24 +751,8 @@ mod tests {
             .clone();
         let buttons = app.report_character_buttons;
         let button_row = buttons[0].y;
-        let symbol = |column, row| initial[(column, row)].symbol();
-        for (button, count) in buttons.into_iter().zip(crate::app::MENU_OPTIONS) {
-            let label: String = (button.x..button.right())
-                .map(|column| symbol(column, button_row))
-                .collect();
-            assert_eq!(label, format!(" {count} "));
-            for column in button.x..button.right() {
-                assert!(
-                    initial[(column, button_row)]
-                        .modifier
-                        .contains(Modifier::REVERSED)
-                );
-            }
-        }
-        assert_eq!(buttons[0].right() + 1, buttons[1].x);
-        assert_eq!(symbol(buttons[0].right(), button_row), " ");
-        assert_eq!(symbol(0, button_row + 1), "連");
-        let cell = |buffer: &ratatui::buffer::Buffer, glyph: &str| {
+        assert_report_character_button_layout(&initial, buttons);
+        let cell = |buffer: &Buffer, glyph: &str| {
             (0..80).any(|column| buffer[(column, button_row + 1)].symbol() == glyph)
         };
         assert!(cell(&initial, "6"));
@@ -777,20 +779,11 @@ mod tests {
         handle_mouse_event(&mut app, click(buttons[0].x));
         assert_eq!(app.report_character_count, None);
 
-        let assert_badge_rows = |buffer: &ratatui::buffer::Buffer, labels: [&str; 3]| {
-            let mut expected = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 80, 3));
-            for (row, label) in (0..3).zip(labels) {
-                expected.set_string(0, row, label, ratatui::style::Style::default());
-                let actual_row =
-                    (0..80).map(|column| buffer[(column, button_row + 1 + row)].symbol());
-                let expected_row = (0..80).map(|column| expected[(column, row)].symbol());
-                assert!(actual_row.eq(expected_row), "badge row must match {label}");
-            }
-        };
         handle_mouse_event(&mut app, click(buttons[2].x));
         let empty = terminal.draw(|frame| ui::render(&mut app, frame))?;
         assert_badge_rows(
             empty.buffer,
+            button_row,
             ["連続正解: 0", "獲得済み (連続): 0", "獲得済み (累積): 0"],
         );
 
@@ -812,9 +805,44 @@ mod tests {
         let populated = terminal.draw(|frame| ui::render(&mut app, frame))?;
         assert_badge_rows(
             populated.buffer,
+            button_row,
             ["連続正解: 3", "獲得済み (連続): 3", "獲得済み (累積): 1"],
         );
         Ok(())
+    }
+
+    fn assert_report_character_button_layout(
+        initial: &Buffer,
+        buttons: [Rect; crate::app::MENU_OPTIONS.len()],
+    ) {
+        let button_row = buttons[0].y;
+        let symbol = |column, row| initial[(column, row)].symbol();
+        for (button, count) in buttons.into_iter().zip(crate::app::MENU_OPTIONS) {
+            let label: String = (button.x..button.right())
+                .map(|column| symbol(column, button_row))
+                .collect();
+            assert_eq!(label, format!(" {count} "));
+            for column in button.x..button.right() {
+                assert!(
+                    initial[(column, button_row)]
+                        .modifier
+                        .contains(Modifier::REVERSED)
+                );
+            }
+        }
+        assert_eq!(buttons[0].right() + 1, buttons[1].x);
+        assert_eq!(symbol(buttons[0].right(), button_row), " ");
+        assert_eq!(symbol(0, button_row + 1), "連");
+    }
+
+    fn assert_badge_rows(buffer: &Buffer, button_row: u16, labels: [&str; 3]) {
+        let mut expected = Buffer::empty(Rect::new(0, 0, 80, 3));
+        for (row, label) in (0..3).zip(labels) {
+            expected.set_string(0, row, label, ratatui::style::Style::default());
+            let actual_row = (0..80).map(|column| buffer[(column, button_row + 1 + row)].symbol());
+            let expected_row = (0..80).map(|column| expected[(column, row)].symbol());
+            assert!(actual_row.eq(expected_row), "badge row must match {label}");
+        }
     }
 
     #[test]
@@ -839,13 +867,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(area.width, area.height))?;
 
         let report = terminal.draw(|frame| ui::render(&mut app, frame))?;
-        assert_eq!(reset.right(), area.right());
-        assert_eq!(reset.y, area.bottom() - 5);
-        assert!(
-            report.buffer[(reset.x, reset.y)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
+        assert_report_reset_button(report.buffer, reset, area);
         assert!(handle_mouse_event(&mut app, click(yes)).is_none());
         let previous_reset = Rect::new(reset.x, area.bottom() - 1, reset.width, 1);
         assert!(handle_mouse_event(&mut app, click(previous_reset)).is_none());
@@ -853,18 +875,7 @@ mod tests {
 
         assert!(handle_mouse_event(&mut app, click(reset)).is_none());
         let dialog = terminal.draw(|frame| ui::render(&mut app, frame))?;
-        assert_eq!(dialog.buffer[(yes.x + 1, yes.y)].symbol(), "Y");
-        assert_eq!(dialog.buffer[(no.x + 1, no.y)].symbol(), "N");
-        assert!(
-            dialog.buffer[(yes.x + 1, yes.y)]
-                .modifier
-                .contains(Modifier::REVERSED)
-        );
-        assert!(
-            dialog.buffer[(no.x + 1, no.y)]
-                .modifier
-                .contains(Modifier::REVERSED | Modifier::UNDERLINED)
-        );
+        assert_report_reset_dialog_buttons(dialog.buffer, yes, no);
         let right_click = mouse(yes, MouseEventKind::Down(MouseButton::Right));
         assert!(handle_mouse_event(&mut app, right_click).is_none());
         assert!(app.report_reset_choice.is_some());
@@ -878,7 +889,38 @@ mod tests {
             Some(AppAction::ResetStats)
         ));
         assert!(app.report_reset_choice.is_none());
+        Ok(())
+    }
 
+    fn assert_report_reset_button(buffer: &Buffer, reset: Rect, area: Rect) {
+        assert_eq!(reset.right(), area.right());
+        assert_eq!(reset.y, area.bottom() - 5);
+        assert!(
+            buffer[(reset.x, reset.y)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+    }
+
+    fn assert_report_reset_dialog_buttons(buffer: &Buffer, yes: Rect, no: Rect) {
+        assert_eq!(buffer[(yes.x + 1, yes.y)].symbol(), "Y");
+        assert_eq!(buffer[(no.x + 1, no.y)].symbol(), "N");
+        assert!(
+            buffer[(yes.x + 1, yes.y)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert!(
+            buffer[(no.x + 1, no.y)]
+                .modifier
+                .contains(Modifier::REVERSED | Modifier::UNDERLINED)
+        );
+    }
+
+    #[test]
+    fn report_reset_defaults_to_cancel_and_requires_keyboard_confirmation() {
+        let mut app = App::default();
+        app.enter_report_view();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         assert!(handle_key_event(&mut app, key(KeyCode::Delete)).is_none());
         assert!(handle_key_event(&mut app, key(KeyCode::Enter)).is_none());
@@ -889,7 +931,6 @@ mod tests {
             handle_key_event(&mut app, key(KeyCode::Enter)),
             Some(AppAction::ResetStats)
         ));
-        Ok(())
     }
 
     #[test]
@@ -932,13 +973,12 @@ mod tests {
     }
 
     #[test]
-    fn settings_form_masks_input_and_routes_save_and_cancel() {
+    fn settings_form_masks_api_keys_and_moves_the_cursor_between_fields() {
         let mut app = App::default();
         app.settings.groq_saved = true;
         app.enter_settings_view(false);
         let Ok(mut terminal) = Terminal::new(TestBackend::new(100, 30));
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        let enter = key(KeyCode::Enter);
 
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
         assert!(terminal.backend().cursor_visible());
@@ -961,6 +1001,17 @@ mod tests {
         assert!(app.settings.focus == SettingsFocus::Jev);
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
         assert_eq!(terminal.backend().cursor_position(), (3, 6).into());
+    }
+
+    #[test]
+    fn settings_form_routes_save_and_cancel() {
+        let mut app = App::default();
+        app.enter_settings_view(false);
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(100, 30));
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let enter = key(KeyCode::Enter);
+        handle_settings_events(&mut app, key(KeyCode::Char('a')));
+        handle_settings_events(&mut app, key(KeyCode::Tab));
         assert!(handle_settings_events(&mut app, enter).is_none());
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
         assert!(!terminal.backend().cursor_visible());
@@ -986,7 +1037,12 @@ mod tests {
         assert!(handle_settings_events(&mut app, enter).is_none());
         assert!(app.view_mode == ViewMode::Menu);
         assert_eq!(app.settings.groq_input, "");
+    }
 
+    #[test]
+    fn settings_escape_discards_unsaved_input() {
+        let mut app = App::default();
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         app.enter_settings_view(false);
         handle_settings_events(&mut app, key(KeyCode::Char('b')));
         assert!(handle_settings_events(&mut app, key(KeyCode::Esc)).is_none());
@@ -1043,28 +1099,9 @@ mod tests {
             handle_editing_events(&mut app, key(KeyCode::Char(ch)));
         }
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        let Ok(cursor) = terminal.backend_mut().get_cursor_position();
-        let buffer = terminal.backend().buffer();
-        assert!(buffer.content().iter().any(|cell| cell.symbol() == "末"));
+        assert_summary_wrap_and_home(&mut app, &mut terminal);
 
-        handle_editing_events(&mut app, key(KeyCode::Home));
-        let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        let Ok(visual_home) = terminal.backend_mut().get_cursor_position();
-        assert_eq!(visual_home.x, 27);
-        assert_eq!(visual_home.y, cursor.y);
-        for _ in 0..4 {
-            handle_editing_events(&mut app, key(KeyCode::Up));
-            let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        }
-        let buffer = terminal.backend().buffer();
-        assert_eq!(buffer[(27, 2)].symbol(), "先");
-        assert_eq!(buffer[(27, 3)].symbol(), "日");
-        assert_eq!(buffer[(51, 2)].symbol(), "│");
-
-        for _ in 0..4 {
-            handle_editing_events(&mut app, key(KeyCode::Down));
-            let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        }
+        move_summary_cursor(&mut app, &mut terminal, KeyCode::Down);
         for code in [KeyCode::End, KeyCode::Enter, KeyCode::Char('要')] {
             handle_editing_events(&mut app, key(code));
             let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
@@ -1082,6 +1119,30 @@ mod tests {
             format!("{long_line}{SUMMARY_LINE_ENDING}要")
         );
         assert!(app.view_mode == ViewMode::Normal);
+    }
+
+    fn assert_summary_wrap_and_home(app: &mut App, terminal: &mut Terminal<TestBackend>) {
+        let Ok(cursor) = terminal.backend_mut().get_cursor_position();
+        let buffer = terminal.backend().buffer();
+        assert!(buffer.content().iter().any(|cell| cell.symbol() == "末"));
+
+        handle_editing_events(app, KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        let Ok(_) = terminal.draw(|frame| ui::render(app, frame));
+        let Ok(visual_home) = terminal.backend_mut().get_cursor_position();
+        assert_eq!(visual_home.x, 27);
+        assert_eq!(visual_home.y, cursor.y);
+        move_summary_cursor(app, terminal, KeyCode::Up);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(27, 2)].symbol(), "先");
+        assert_eq!(buffer[(27, 3)].symbol(), "日");
+        assert_eq!(buffer[(51, 2)].symbol(), "│");
+    }
+
+    fn move_summary_cursor(app: &mut App, terminal: &mut Terminal<TestBackend>, code: KeyCode) {
+        for _ in 0..4 {
+            handle_editing_events(app, KeyEvent::new(code, KeyModifiers::NONE));
+            let Ok(_) = terminal.draw(|frame| ui::render(app, frame));
+        }
     }
 
     #[test]
