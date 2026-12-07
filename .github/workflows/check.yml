@@ -1,0 +1,75 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install the minimum supported Rust version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^rust-version = "\([0-9]*\.[0-9]*\)"$/\1.0/p; s/^rust-version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' Cargo.toml)
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal --component rustfmt --component clippy
+          rustup override set "$version"
+
+      - name: Install help and verification tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pandoc groff jq shellcheck
+          cargo install --locked --version 0.22.3 cargo-deny
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      - name: Check, build, and test release retention (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          make check build
+          "$(go env GOPATH)/bin/actionlint"
+          shellcheck .github/scripts/*.sh
+          bash .github/scripts/test-prune-releases.sh
+
+      - name: Install help tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install pandoc groff
+
+      - name: Test and build (macOS)
+        if: runner.os == 'macOS'
+        run: make test build
+
+      - uses: pandoc/actions/setup@v1
+        if: runner.os == 'Windows'
+        with:
+          version: '3.14'
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        id: msys2
+        with:
+          install: groff
+
+      - name: Test and build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $env:Path += ";$env:MSYS2_LOCATION\usr\bin"
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --all-features
+          cargo build --locked --all-features

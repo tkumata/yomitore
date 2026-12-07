@@ -331,6 +331,24 @@ mod tests {
     }
 
     #[test]
+    fn environment_key_takes_priority_over_saved_groq_key() {
+        let temp = TemporaryDirectory::new().expect("create a temporary config directory");
+        let path = temp.config_path();
+        save_api_keys_to_path(&path, Some("saved-groq"), Some("saved-jev"))
+            .expect("save both keys");
+
+        let keys = load_api_keys_from_path(&path, Some("env-groq"))
+            .expect("load keys with an environment override");
+        assert_eq!(keys.groq.as_deref(), Some("env-groq"));
+        assert_eq!(keys.jev.as_deref(), Some("saved-jev"));
+        assert!(keys.groq_from_env);
+        assert!(keys.groq_saved);
+
+        let keys = load_api_keys_from_path(&path, None).expect("load the saved keys");
+        assert_eq!(keys.groq.as_deref(), Some("saved-groq"));
+    }
+
+    #[test]
     fn blank_saved_keys_are_unset_in_loaded_state() {
         assert_eq!(observe_blank_saved_keys(), Ok((true, true, true, true)));
     }

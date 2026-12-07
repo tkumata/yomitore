@@ -342,6 +342,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn generation_prompt_repeats_the_request_for_each_menu_length() {
+        let mut app = App::default();
+        for count in MENU_OPTIONS {
+            app.character_count = count;
+            let prompt = app.generate_text_prompt();
+            let (first, second) = prompt
+                .split_at_checked(prompt.len() / 2)
+                .expect("the midpoint of the repeated prompt must be a UTF-8 boundary");
+            assert_eq!(first, second);
+            assert!(first.ends_with(&format!("文章を{count}文字程度で生成してください。")));
+        }
+    }
+
+    #[test]
     fn returning_from_settings_clears_entered_api_keys() {
         let mut app = App::default();
         app.enter_settings_view(false);
