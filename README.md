@@ -99,7 +99,7 @@ Groq キーは以下の方法でも設定できます。環境変数が設定フ
 ## インストール
 
 ```sh
-cargo install deny --locked
+cargo install --locked cargo-deny
 make install
 ```
 
