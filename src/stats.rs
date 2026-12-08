@@ -356,6 +356,24 @@ mod tests {
     }
 
     #[test]
+    fn badge_awards_stop_at_fifty_consecutive_and_ninety_cumulative_passes() {
+        let mut stats = TrainingStats::default();
+        for _ in 0..120 {
+            add_outcome(&mut stats, PASS);
+        }
+
+        let badge_types: Vec<_> = stats.badges.iter().map(|badge| &badge.badge_type).collect();
+        let consecutive = (5..=50).step_by(5).map(BadgeType::ConsecutiveStreak);
+        let cumulative = (30..=90).step_by(30).map(BadgeType::CumulativeMilestone);
+        let expected: Vec<_> = consecutive.chain(cumulative).collect();
+
+        assert_eq!(badge_types.len(), expected.len());
+        for badge in &expected {
+            assert!(badge_types.contains(&badge));
+        }
+    }
+
+    #[test]
     fn test_streak_reset_on_incorrect() {
         let mut stats = TrainingStats::default();
 
