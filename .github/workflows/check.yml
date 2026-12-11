@@ -52,10 +52,15 @@ jobs:
         if: runner.os == 'macOS'
         run: make test build
 
-      - uses: pandoc/actions/setup@v1
+      - name: Install Pandoc (Windows)
         if: runner.os == 'Windows'
-        with:
-          version: '3.14'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'pandoc-3.14-windows-x86_64.zip'
+          Invoke-WebRequest -Uri 'https://github.com/jgm/pandoc/releases/download/3.14/pandoc-3.14-windows-x86_64.zip' -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          $pandoc = Get-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'pandoc-3.14/pandoc.exe')
+          $pandoc.DirectoryName >> $env:GITHUB_PATH
 
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
