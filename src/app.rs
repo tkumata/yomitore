@@ -1,7 +1,12 @@
 use crate::{api_client::ApiClient, evaluation::Outcome};
 use crate::{models::TrainingResult, stats::TrainingStats};
+use jiff::civil::Date;
 use rand::RngExt;
-use ratatui::{layout::Rect, style::Style, text::Text};
+use ratatui::{
+    layout::{Position, Rect},
+    style::Style,
+    text::Text,
+};
 use ratatui_textarea::{TextArea, WrapMode};
 
 #[derive(PartialEq, Clone, Copy)]
@@ -72,6 +77,11 @@ pub const STATUS_EVALUATED: &str = "評価が完了。'e' で切替、'n' で次
 pub const STATUS_INVALID_EVALUATION: &str = "評価結果の形式が不正。";
 pub const STATUS_RUNTIME_ERROR: &str = "エラーが発生しました。";
 
+pub struct FeedbackHistory {
+    pub date: Date,
+    pub scroll: u16,
+}
+
 pub struct App {
     pub api_client: Option<ApiClient>,
     pub jev_api_client: Option<ApiClient>,
@@ -90,6 +100,8 @@ pub struct App {
     pub selected_menu_item: usize,
     pub diagnosis_mode: bool,
     pub help_scroll: Option<u16>,
+    pub heatmap_cells: Vec<(Position, Date)>,
+    pub feedback_history: Option<FeedbackHistory>,
     pub report_scroll: u16,
     pub weekly_report_scroll: u16,
     pub report_reset_choice: Option<ResetChoice>,
@@ -123,6 +135,8 @@ impl Default for App {
             selected_menu_item: 0,
             diagnosis_mode: false,
             help_scroll: None,
+            heatmap_cells: Vec::new(),
+            feedback_history: None,
             report_scroll: 0,
             weekly_report_scroll: 0,
             report_reset_choice: None,
@@ -182,6 +196,8 @@ impl App {
     pub fn enter_report_view(&mut self) {
         self.view_mode = ViewMode::Report;
         self.status_message = STATUS_REPORT.to_string();
+        self.heatmap_cells.clear();
+        self.feedback_history = None;
         self.report_scroll = 0;
         self.weekly_report_scroll = 0;
         self.report_reset_choice = None;

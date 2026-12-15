@@ -53,7 +53,11 @@ fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
     if app.view_mode != ViewMode::Report {
         return None;
     }
-    if let Some(scroll) = &mut app.help_scroll {
+    if let Some(scroll) = app.help_scroll.as_mut().or_else(|| {
+        app.feedback_history
+            .as_mut()
+            .map(|history| &mut history.scroll)
+    }) {
         match mouse.kind {
             MouseEventKind::ScrollDown => *scroll = scroll.saturating_add(1),
             MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(1),
@@ -76,6 +80,8 @@ fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
         if no.contains(position) {
             app.report_reset_choice = None;
         }
+    } else if let Some(&(_, date)) = app.heatmap_cells.iter().find(|(cell, _)| *cell == position) {
+        app.feedback_history = Some(crate::app::FeedbackHistory { date, scroll: 0 });
     } else if ui::report_reset_button(area).contains(position) {
         app.report_reset_choice = Some(ResetChoice::No);
     } else if let Some((_, character_count)) = app
@@ -453,6 +459,15 @@ fn summary_row_end(input: &TextArea<'_>, home: bool) -> CursorMove {
 }
 
 fn handle_report_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
+    if let Some(history) = &mut app.feedback_history {
+        match key.code {
+            KeyCode::Esc => app.feedback_history = None,
+            KeyCode::Down | KeyCode::Char('j') => history.scroll = history.scroll.saturating_add(1),
+            KeyCode::Up | KeyCode::Char('k') => history.scroll = history.scroll.saturating_sub(1),
+            _ => {}
+        }
+        return None;
+    }
     if let Some(choice) = app.report_reset_choice {
         return match key.code {
             KeyCode::Enter => {
@@ -608,6 +623,106 @@ mod tests {
         text::Text,
     };
     use ratatui_textarea::TextArea;
+
+    fn feedback_report(now: jiff::Timestamp) -> App {
+        use crate::evaluation::{self, Judgment, Outcome};
+        use crate::models::{
+            EvaluationScores, MigratedOutcome, MigratedRecord, RecordedOutcome, TrainingResult,
+        };
+        use jiff::SignedDuration;
+
+        let mut app = App::default();
+        app.enter_report_view();
+        let scores = evaluation::parse_jev_response(&evaluation::tests::response()).unwrap();
+        let record = |timestamp, comment: &str| {
+            let evaluation = EvaluationScores {
+                scores: scores.clone(),
+                judgment: Judgment::Review,
+                total_score: scores.total_score(),
+                improvements: ["理解".into(), comment.into(), "根拠".into()],
+            };
+            TrainingResult::new(timestamp, 400, RecordedOutcome::Evaluated { evaluation })
+        };
+        let old = RecordedOutcome::Migrated(MigratedRecord {
+            outcome: MigratedOutcome::Outcome(Outcome::Pass),
+        });
+        app.stats.results = vec![
+            record(now - SignedDuration::from_hours(72), "別の日"),
+            record(now, "一回目"),
+            TrainingResult::new(now, 720, old),
+            record(now, &format!("{}二回目", "長い指摘".repeat(40))),
+        ];
+        app
+    }
+
+    #[test]
+    fn scrolled_heatmap_opens_only_the_selected_days_feedback() {
+        let now = jiff::Timestamp::now();
+        let today = jiff::tz::TimeZone::system().to_datetime(now).date();
+        let mut app = feedback_report(now);
+        let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        terminal.backend_mut().resize(80, 32);
+        app.report_scroll = u16::MAX;
+        let frame = terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        let initial = app.report_scroll;
+        assert!(initial > 0);
+        assert!(
+            app.heatmap_cells
+                .iter()
+                .all(|(position, _)| frame.buffer[*position].symbol() == "■")
+        );
+        let click = |date| {
+            let &(cell, _) = app
+                .heatmap_cells
+                .iter()
+                .find(|(_, day)| *day == date)
+                .unwrap();
+            assert_eq!(frame.buffer[cell].symbol(), "■");
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: cell.x,
+                row: cell.y,
+                modifiers: KeyModifiers::NONE,
+            }
+        };
+        let selected = click(today);
+        let position = (selected.column, selected.row);
+        assert_eq!(frame.buffer[position].fg, ratatui::style::Color::Cyan);
+        let empty = click(today.yesterday().unwrap());
+        handle_mouse_event(&mut app, selected);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        handle_key_event(&mut app, key(KeyCode::Delete));
+        assert!(app.report_reset_choice.is_none());
+        let mut draw = |app: &mut App| {
+            let frame = terminal.draw(|frame| ui::render(app, frame)).unwrap();
+            frame
+                .buffer
+                .content()
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+                .replace(' ', "")
+        };
+        let first = draw(&mut app);
+        assert!(first.contains("一回目") && !first.contains("別の日"));
+        assert!(first.contains("この回の指摘は保存されていません"));
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            ..selected
+        };
+        handle_mouse_event(&mut app, wheel);
+        assert_eq!(app.feedback_history.as_ref().unwrap().scroll, 1);
+        for _ in 0..40 {
+            handle_key_event(&mut app, key(KeyCode::Char('j')));
+        }
+        assert!(draw(&mut app).contains("二回目"));
+        handle_key_event(&mut app, key(KeyCode::Esc));
+        assert!(app.feedback_history.is_none());
+        assert_eq!(app.report_scroll, initial);
+        handle_mouse_event(&mut app, empty);
+        assert!(draw(&mut app).contains("この日の記録はありません"));
+    }
 
     #[test]
     fn help_handles_keys_without_changing_the_evaluation_behind_it() {
