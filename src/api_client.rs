@@ -33,7 +33,6 @@ struct ChatResponseMessage {
 const API_BASE_URL: &str = "https://api.groq.com/openai/v1";
 const CHAT_COMPLETIONS_ENDPOINT: &str = "/chat/completions";
 const MODELS_ENDPOINT: &str = "/models";
-const CHAT_MODEL: &str = "openai/gpt-oss-120b";
 const API_TIMEOUT_SECS: u64 = 60;
 const JEV_ENDPOINT: &str = "https://api.typesafe.ai/v1/systemone";
 
@@ -69,16 +68,13 @@ impl ApiClient {
         check_status(response.status())
     }
 
-    async fn send_chat_request(&self, prompt: &str) -> Result<String, AppError> {
+    pub async fn send_chat_request(&self, model: &str, prompt: &str) -> Result<String, AppError> {
         let url = format!("{API_BASE_URL}{CHAT_COMPLETIONS_ENDPOINT}");
         let messages = vec![ChatMessage {
             role: "user",
             content: prompt,
         }];
-        let request_body = ChatRequest {
-            model: CHAT_MODEL,
-            messages,
-        };
+        let request_body = ChatRequest { model, messages };
 
         let response = self
             .client
@@ -95,17 +91,14 @@ impl ApiClient {
         chat_response.into_content()
     }
 
-    pub async fn generate_text(&self, prompt: &str) -> Result<String, AppError> {
-        self.send_chat_request(prompt).await
-    }
-
     pub async fn evaluate_summary(
         &self,
+        model: &str,
         original_text: &str,
         summary_text: &str,
     ) -> Result<String, AppError> {
         let prompt_content = build_improvement_prompt(original_text, summary_text);
-        self.send_chat_request(&prompt_content).await
+        self.send_chat_request(model, &prompt_content).await
     }
 
     pub async fn evaluate_with_jev(

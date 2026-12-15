@@ -5,12 +5,12 @@ use std::io::Write;
 use std::mem::DropGuard;
 use std::path::{Path, PathBuf};
 
-#[derive(Default)]
-pub struct ApiKeys {
-    pub groq: Option<String>,
-    pub jev: Option<String>,
-    pub groq_from_env: bool,
-    pub groq_saved: bool,
+pub const DEFAULT_MODEL: &str = "openai/gpt-oss-120b";
+
+pub fn api_key(name: &str) -> Option<String> {
+    let value = std::env::var(name).ok()?;
+    let key = value.trim();
+    (!key.is_empty()).then(|| key.to_owned())
 }
 
 fn get_config_path() -> Result<PathBuf, AppError> {
@@ -21,71 +21,57 @@ fn get_config_path() -> Result<PathBuf, AppError> {
     Ok(config_dir.join("yomitore").join("config.toml"))
 }
 
-pub fn load_api_keys() -> Result<ApiKeys, AppError> {
-    let path = get_config_path()?;
-    let groq_env = groq_api_key_from_env();
-    load_api_keys_from_path(&path, groq_env.as_deref())
+pub fn load_model() -> Result<String, AppError> {
+    load_model_from_path(&get_config_path()?)
 }
 
-fn load_api_keys_from_path(path: &Path, groq_env: Option<&str>) -> Result<ApiKeys, AppError> {
+fn load_model_from_path(path: &Path) -> Result<String, AppError> {
     let config = read_config(path)?;
-    let saved_groq = config
-        .get("api_key")
-        .and_then(toml::Value::as_str)
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_owned);
-    let saved_jev = config
-        .get("jev_api_key")
-        .and_then(toml::Value::as_str)
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_owned);
-    Ok(ApiKeys {
-        groq: groq_env.map(str::to_owned).or(saved_groq.clone()),
-        jev: saved_jev,
-        groq_from_env: groq_env.is_some(),
-        groq_saved: saved_groq.is_some(),
-    })
+    Ok(configured_model(&config)?.to_owned())
 }
 
-pub fn groq_api_key_from_env() -> Option<String> {
-    std::env::var("GROQ_API_KEY")
-        .ok()
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty())
-}
-
-pub fn load_groq_api_key() -> Result<Option<String>, AppError> {
-    if let Some(key) = groq_api_key_from_env() {
-        return Ok(Some(key));
+fn configured_model(config: &toml::Table) -> Result<&str, AppError> {
+    match config.get("groq_model") {
+        None => Ok(DEFAULT_MODEL),
+        Some(toml::Value::String(model)) => model_name(model),
+        Some(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "groq_model は文字列で指定してください。",
+        )
+        .into()),
     }
-    Ok(load_api_keys()?.groq)
 }
 
-pub fn save_api_keys(groq: Option<&str>, jev: Option<&str>) -> Result<(), AppError> {
-    let path = get_config_path()?;
-    save_api_keys_to_path(&path, groq, jev)
+fn model_name(input: &str) -> Result<&str, AppError> {
+    match input.trim() {
+        "" => Ok(DEFAULT_MODEL),
+        model if model.contains(char::is_control) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "モデル ID に制御文字は使えません。",
+        )
+        .into()),
+        model => Ok(model),
+    }
 }
 
-fn save_api_keys_to_path(
-    path: &Path,
-    groq: Option<&str>,
-    jev: Option<&str>,
-) -> Result<(), AppError> {
+pub fn save_model(input: &str) -> Result<String, AppError> {
+    save_model_to_path(&get_config_path()?, input)
+}
+
+fn save_model_to_path(path: &Path, input: &str) -> Result<String, AppError> {
     let mut config = read_config(path)?;
-    if let Some(key) = groq.filter(|key| !key.trim().is_empty()) {
-        config.insert("api_key".to_string(), toml::Value::String(key.to_string()));
-    }
-    if let Some(key) = jev.filter(|key| !key.trim().is_empty()) {
-        config.insert(
-            "jev_api_key".to_string(),
-            toml::Value::String(key.to_string()),
-        );
-    }
+    configured_model(&config)?;
+    config.remove("api_key");
+    config.remove("jev_api_key");
+    let model = model_name(input)?;
+    config.insert(
+        "groq_model".to_owned(),
+        toml::Value::String(model.to_owned()),
+    );
     let contents = toml::to_string(&config)
         .map_err(|_| AppError::IoError(std::io::Error::other("設定の保存に失敗しました。")))?;
-    write_config_atomically(path, &contents)
+    write_config_atomically(path, &contents)?;
+    Ok(model.to_owned())
 }
 
 fn read_config(path: &Path) -> Result<toml::Table, AppError> {
@@ -192,106 +178,59 @@ mod tests {
         }
     }
 
-    #[derive(Debug, PartialEq, Eq)]
-    struct SaveObservation {
-        first_groq: Option<String>,
-        first_jev: Option<String>,
-        other_value: Option<i64>,
-        overwritten_groq: Option<String>,
-        retained_jev: Option<String>,
-        mode: Option<u32>,
-    }
-
-    fn observe_save_and_overwrite() -> Result<SaveObservation, String> {
-        let temp = TemporaryDirectory::new().map_err(|error| error.to_string())?;
-        let path = temp.config_path();
-        fs::write(&path, "other_value = 42\n").map_err(|error| error.to_string())?;
-
-        save_api_keys_to_path(&path, Some("groq-1"), Some("jev-1"))
-            .map_err(|error| error.to_string())?;
-        let first = read_config(&path).map_err(|error| error.to_string())?;
-
-        save_api_keys_to_path(&path, Some("groq-2"), None).map_err(|error| error.to_string())?;
-        let overwritten = read_config(&path).map_err(|error| error.to_string())?;
-
-        let mode = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-
-                Some(
-                    fs::metadata(&path)
-                        .map_err(|error| error.to_string())?
-                        .permissions()
-                        .mode()
-                        & 0o777,
-                )
-            }
-            #[cfg(not(unix))]
-            {
-                None
-            }
-        };
-        Ok(SaveObservation {
-            first_groq: first
-                .get("api_key")
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned),
-            first_jev: first
-                .get("jev_api_key")
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned),
-            other_value: first.get("other_value").and_then(toml::Value::as_integer),
-            overwritten_groq: overwritten
-                .get("api_key")
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned),
-            retained_jev: overwritten
-                .get("jev_api_key")
-                .and_then(toml::Value::as_str)
-                .map(str::to_owned),
-            mode,
-        })
-    }
-
     #[test]
-    fn saves_and_overwrites_keys_while_preserving_existing_settings() {
-        assert_eq!(
-            observe_save_and_overwrite(),
-            Ok(SaveObservation {
-                first_groq: Some("groq-1".to_string()),
-                first_jev: Some("jev-1".to_string()),
-                other_value: Some(42),
-                overwritten_groq: Some("groq-2".to_string()),
-                retained_jev: Some("jev-1".to_string()),
-                mode: if cfg!(unix) { Some(0o600) } else { None },
-            })
-        );
-    }
-
-    fn observe_failed_save() -> Result<(bool, String), String> {
-        let temp = TemporaryDirectory::new().map_err(|error| error.to_string())?;
+    fn saving_model_removes_legacy_keys_and_preserves_other_settings() {
+        let temp = TemporaryDirectory::new().unwrap();
         let path = temp.config_path();
-        let original = "api_key = [invalid toml";
-        fs::write(&path, original).map_err(|error| error.to_string())?;
-        let failed = save_api_keys_to_path(&path, Some("new-key"), None).is_err();
-        let unchanged = fs::read_to_string(path).map_err(|error| error.to_string())?;
-        Ok((failed, unchanged))
+        assert_eq!(load_model_from_path(&path).unwrap(), DEFAULT_MODEL);
+        fs::write(
+            &path,
+            "other_value = 42\napi_key = 'old'\njev_api_key = 'old'\n",
+        )
+        .unwrap();
+        assert_eq!(load_model_from_path(&path).unwrap(), DEFAULT_MODEL);
+        save_model_to_path(&path, " custom/model ").unwrap();
+        assert_eq!(load_model_from_path(&path).unwrap(), "custom/model");
+        let config = read_config(&path).unwrap();
+        assert!(!config.contains_key("api_key"));
+        assert!(!config.contains_key("jev_api_key"));
+        assert_eq!(
+            config.get("other_value").and_then(toml::Value::as_integer),
+            Some(42)
+        );
+        save_model_to_path(&path, "  ").unwrap();
+        assert_eq!(load_model_from_path(&path).unwrap(), DEFAULT_MODEL);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 
     #[test]
     fn failed_save_keeps_existing_config_contents() {
-        assert_eq!(
-            observe_failed_save(),
-            Ok((true, "api_key = [invalid toml".to_string()))
-        );
+        let temp = TemporaryDirectory::new().unwrap();
+        let path = temp.config_path();
+        for original in [
+            "api_key = [invalid toml",
+            "groq_model = 42",
+            "groq_model = \"bad\\nmodel\"",
+        ] {
+            fs::write(&path, original).unwrap();
+            assert!(load_model_from_path(&path).is_err());
+            assert!(save_model_to_path(&path, "custom").is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     #[test]
     fn successful_write_leaves_only_config_file() -> Result<(), Box<dyn std::error::Error>> {
         let temp = TemporaryDirectory::new()?;
         let path = temp.config_path();
-        write_config_atomically(&path, "api_key = \"new-key\"\n")?;
+        write_config_atomically(&path, "groq_model = \"custom\"\n")?;
 
         let mut entries = fs::read_dir(&temp.0)?;
         if entries.next().transpose()?.map(|entry| entry.path()) != Some(path)
@@ -313,7 +252,7 @@ mod tests {
         fs::write(&existing, "preserved")?;
 
         if !matches!(
-            write_config_atomically(&path, "api_key = \"new-key\"\n"),
+            write_config_atomically(&path, "groq_model = \"custom\"\n"),
             Err(AppError::IoError(_))
         ) {
             return Err("replacement over a directory did not return an I/O error".into());
@@ -328,43 +267,5 @@ mod tests {
             return Err("failed replacement left unexpected files".into());
         }
         Ok(())
-    }
-
-    #[test]
-    fn environment_key_takes_priority_over_saved_groq_key() {
-        let temp = TemporaryDirectory::new().expect("create a temporary config directory");
-        let path = temp.config_path();
-        save_api_keys_to_path(&path, Some("saved-groq"), Some("saved-jev"))
-            .expect("save both keys");
-
-        let keys = load_api_keys_from_path(&path, Some("env-groq"))
-            .expect("load keys with an environment override");
-        assert_eq!(keys.groq.as_deref(), Some("env-groq"));
-        assert_eq!(keys.jev.as_deref(), Some("saved-jev"));
-        assert!(keys.groq_from_env);
-        assert!(keys.groq_saved);
-
-        let keys = load_api_keys_from_path(&path, None).expect("load the saved keys");
-        assert_eq!(keys.groq.as_deref(), Some("saved-groq"));
-    }
-
-    #[test]
-    fn blank_saved_keys_are_unset_in_loaded_state() {
-        assert_eq!(observe_blank_saved_keys(), Ok((true, true, true, true)));
-    }
-
-    fn observe_blank_saved_keys() -> Result<(bool, bool, bool, bool), String> {
-        let temp = TemporaryDirectory::new().map_err(|error| error.to_string())?;
-        let path = temp.config_path();
-        fs::write(&path, "api_key = \"  \"\njev_api_key = \"\t\"\n")
-            .map_err(|error| error.to_string())?;
-
-        let keys = load_api_keys_from_path(&path, None).map_err(|error| error.to_string())?;
-        Ok((
-            keys.groq.is_none(),
-            keys.jev.is_none(),
-            !keys.groq_saved,
-            !keys.groq_from_env,
-        ))
     }
 }

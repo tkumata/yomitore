@@ -20,7 +20,7 @@ yomitore は読解力を向上させるためのトレーニングツールで�
 - `Space`: 「診断モード」を選択中に ON／OFF を切り替え
 - `r`: レポート表示
 - `h`: ヘルプ表示
-- `s`: API キー設定画面
+- `s`: GroqCloud のモデル設定画面
 - `q`: アプリ終了
 
 診断モードは起動時に OFF です。ON の間は成績を保存しません。評価の応答形式に問題がある場合は、評価結果にサービス名、項目、理由をダイアログに表示します。診断用のデータをファイルとして保存しません。
@@ -37,7 +37,7 @@ yomitore は読解力を向上させるためのトレーニングツールで�
 - `Ctrl+S`: 成績の保存に失敗した場合、同じ評価結果の保存を再試行
 - `r`: レポート表示/非表示
 - `h`: このヘルプを表示/非表示
-- `s`: API キー設定画面
+- `s`: GroqCloud のモデル設定画面
 - `q`: アプリ終了
 
 #### 入力モード
@@ -119,40 +119,40 @@ Jev は、要約から確認できる理解を3項目で評価します。各項
 
 ### API キー
 
-文章生成には Groq キー、読解の評価には Jev キーが必要です。メニューの `s` で設定画面を開き、両方のキーを個別に保存できます。保存済みキーの実値は画面に表示しません。
+練習文の生成には [GroqCloud](https://console.groq.com/keys) のキーが必要です。
+要約の評価には GroqCloud と [TypeSafe AI](https://docs.typesafe.ai/introduction) の Jev の両方のキーが必要です。
+起動前に、同じ端末で次の環境変数を設定してください。
 
-トレーニング画面からも `s` で設定画面を開けます。
+```sh
+export GROQ_API_KEY="your_groq_api_key"
+export JEV_API_KEY="your_jev_api_key"
+```
 
-- `Tab` / `Shift+Tab`: Groq、Jev、Save、Cancel の順に移動するか、逆順に移動する
-- `Enter`: 入力欄では次の項目に移動する。ボタンでは Save または Cancel を実行する
-- `Backspace`: 新しく入力した文字を 1 文字削除する
-- `Esc`: 入力を取り消して元の画面に戻る
+キーは環境変数からのみ取得します。未設定または空白だけの場合は、タイトル画面に不足している変数名を表示します。
+`Enter` または `Esc` で警告を閉じられます。環境変数を設定した後はアプリを再起動してください。
 
-保存済みのキーは `********` で表示します。新しく入力したキーは文字数分の `*` で表示します。新しい値を入力せずに Save を選ぶと、保存済みのキーを維持します。
+**旧版から移行する場合は、モデルを保存する前にキーを環境変数へ移してください。**
+旧版の `config.toml` の `api_key` と `jev_api_key` は使いません。モデルを保存すると、この 2 項目を削除します。
 
-以下のいずれかの方法で設定してください:
+### GroqCloud のモデル
 
-1. **設定ファイル(推奨)**:
-   以下のパスに `config.toml` ファイルを作成し、API キーを記述します。
-   - **Linux**: `~/.config/yomitore/config.toml`
-   - **macOS**: `~/Library/Application\ Support/yomitore/config.toml`
-   - **Windows**: `%APPDATA%\yomitore\config.toml`
+タイトル画面またはトレーニングの通常モードで `s` を押し、モデル ID を編集します。
+`Tab` で `Save` に移動し、`Enter` で保存します。保存後の練習文と改善点の生成に適用します。
+空欄で保存すると、既定の `openai/gpt-oss-120b` に戻ります。
 
-   ファイル内容:
+- `Backspace` で末尾の文字を削除します。
+- `Tab` と `Shift+Tab` で入力欄、`Save`、`Cancel` の間を移動します。
+- `Cancel` で `Enter` を押すか、`Esc` を押すと編集を取り消します。
 
-   ```toml
-   api_key = "your_groq_api_key_here"
-   jev_api_key = "your_jev_api_key_here"
-   ```
+設定ファイルの例を示します。
 
-2. **環境変数**:
-   環境変数 `GROQ_API_KEY` を設定します。
+```toml
+groq_model = "openai/gpt-oss-120b"
+```
 
-   ```sh
-   export GROQ_API_KEY="your_groq_api_key_here"
-   ```
-
-   `GROQ_API_KEY` は設定ファイル内の Groq キーより優先されます。Jev キーは設定画面または設定ファイルで設定してください。
+- Linux では `~/.config/yomitore/config.toml`
+- macOS では `~/Library/Application Support/yomitore/config.toml`
+- Windows では `%APPDATA%\yomitore\config.toml`
 
 ### ターミナルサイズ
 
@@ -184,7 +184,7 @@ API リクエストは 60 秒でタイムアウトします。
 
 ### "Invalid API Key" エラー
 
-- 設定ファイルまたは環境変数が正しく設定されているか確認してください
+- 環境変数 `GROQ_API_KEY` と `JEV_API_KEY` を確認し、再起動してください
 - キーに余分なスペースが含まれていないか確認してください
 
 ### エラーメッセージが表示される

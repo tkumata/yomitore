@@ -4,7 +4,7 @@
 
 | 仕様 | 実装とテスト |
 | --- | --- |
-| キーの読み込み、環境変数の優先、保存と Unix の権限 | [config.rs](../../src/config.rs) の読み込み・保存テスト |
+| 環境変数からのキー取得、モデルの保存と Unix の権限 | [config.rs](../../src/config.rs) の読み込み・保存テスト |
 | API のモデル、タイムアウト、HTTP 応答と空本文の扱い | [api_client.rs](../../src/api_client.rs) のリクエスト型・定数と応答テスト |
 | 生成文の長さと指示の反復、画面の状態 | [app.rs](../../src/app.rs) の `MENU_OPTIONS`、`generate_text_prompt`、`ViewMode` |
 | Jev の質問、応答の型・値域、採点と判定の境界、Groq の改善点 | [evaluation.rs](../../src/evaluation.rs) の `jev_questions`、`JevEvaluation`、`Judgment` とテスト |

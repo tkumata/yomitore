@@ -1,6 +1,4 @@
-use crate::app::{
-    App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, SettingsState, ViewMode,
-};
+use crate::app::{App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, ViewMode};
 use crate::evaluation::{FEEDBACK_LABELS, JevEvaluation, Judgment, Outcome, SCORE_LABELS};
 use crate::help;
 use crate::reports;
@@ -484,12 +482,25 @@ fn render_menu_view(app: &App, frame: &mut Frame) {
 
     frame.render_widget(paragraph, *menu_area);
     render_status_bar(app, frame, *status_area);
+    if let Some(names) = app.missing_keys {
+        let area = frame
+            .area()
+            .centered(Constraint::Length(62), Constraint::Length(6));
+        prepare_overlay(frame, area);
+        let message = format!(
+            "環境変数 {names} が未設定です。\n設定してから再起動してください。\n\nEnter / Esc で閉じる"
+        );
+        let dialog = Paragraph::new(message)
+            .alignment(Alignment::Center)
+            .block(Block::bordered().title(" 警告: API キーがありません "));
+        frame.render_widget(dialog, area);
+    }
 }
 
 fn render_settings_view(app: &App, frame: &mut Frame) {
     let settings = &app.settings;
     let block = Block::default()
-        .title("API キー設定")
+        .title("GroqCloud のモデル設定")
         .borders(Borders::ALL)
         .padding(Padding::new(2, 2, 1, 1));
     let inner = block.inner(frame.area());
@@ -498,76 +509,33 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
         return;
     }
 
-    let mut lines = render_settings_fields(frame, inner, settings);
-    lines.extend([
+    let model = Line::from(settings.input.as_str());
+    if inner.height > 1 {
+        let row = Rect::new(inner.x, inner.y + 1, inner.width, 1);
+        let width = u16::try_from(model.width()).unwrap_or(u16::MAX);
+        let scroll = width.saturating_sub(inner.width - 1);
+        frame.render_widget(Paragraph::new(model).scroll((0, scroll)), row);
+        if settings.focus == SettingsFocus::Model {
+            frame.set_cursor_position((row.x + (width - scroll), row.y));
+        }
+    }
+    let lines = vec![
+        Line::from("モデル ID").yellow(),
+        Line::default(),
+        Line::default(),
         settings_buttons(settings.focus),
         Line::from("Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル"),
-        Line::from("空欄のまま保存すると、現在のキーを保持します。"),
+        Line::from(format!(
+            "空欄で保存すると {} に戻ります。",
+            crate::config::DEFAULT_MODEL
+        )),
+        Line::from(
+            "保存すると config.toml から旧 API キーを削除します。先に環境変数へ移してください。",
+        )
+        .yellow(),
         Line::from(app.status_message.as_str()),
-    ]);
-    frame.render_widget(Paragraph::new(lines), inner);
-}
-
-fn render_settings_fields(
-    frame: &mut Frame,
-    inner: Rect,
-    settings: &SettingsState,
-) -> Vec<Line<'static>> {
-    let groq_state = if settings.groq_from_env {
-        "GROQ_API_KEY 環境変数を使用中"
-    } else if settings.groq_saved {
-        "保存済み"
-    } else {
-        "未設定"
-    };
-    let jev_state = if settings.jev_saved {
-        "保存済み"
-    } else {
-        "未設定"
-    };
-    let fields = [
-        (
-            SettingsFocus::Groq,
-            "Groq",
-            groq_state,
-            &settings.groq_input,
-            settings.groq_saved,
-        ),
-        (
-            SettingsFocus::Jev,
-            "Jev",
-            jev_state,
-            &settings.jev_input,
-            settings.jev_saved,
-        ),
     ];
-    let mut lines = Vec::new();
-    for (focus, service, state, input, saved) in fields {
-        lines.push(Line::from(Span::styled(
-            format!("{service} API キー: ({state})"),
-            Style::default().fg(Color::Yellow),
-        )));
-        let focused = settings.focus == focus;
-        let length = input.chars().count();
-        if focused
-            && let Ok(row) = u16::try_from(lines.len())
-            && row < inner.height
-        {
-            let column = u16::try_from(length)
-                .unwrap_or(u16::MAX)
-                .min(inner.width - 1);
-            frame.set_cursor_position((inner.x + column, inner.y + row));
-        }
-        let mask = if input.is_empty() && saved {
-            "********".to_owned()
-        } else {
-            let width = inner.width - u16::from(focused);
-            "*".repeat(length.min(usize::from(width)))
-        };
-        lines.push(Line::from(mask));
-        lines.push(Line::default());
-    }
-    lines
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn settings_buttons(focused: SettingsFocus) -> Line<'static> {
