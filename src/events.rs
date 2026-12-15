@@ -35,6 +35,12 @@ pub fn handle_events(app: &mut App) -> Result<Option<AppAction>, AppError> {
 }
 
 fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
+    if app.missing_keys.is_some() {
+        if matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+            app.missing_keys = None;
+        }
+        return None;
+    }
     if let Some(scroll) = app.help_scroll {
         handle_help_events(app, key, scroll);
         return None;
@@ -125,7 +131,7 @@ fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> 
         KeyCode::Char('h') => {
             app.help_scroll = Some(0);
         }
-        KeyCode::Char('s') => app.enter_settings_view(app.settings.groq_from_env),
+        KeyCode::Char('s') => app.enter_settings_view(),
         KeyCode::Char('q') => {
             app.should_quit = true;
         }
@@ -135,7 +141,7 @@ fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> 
 }
 
 fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
-    use SettingsFocus::{Cancel, Groq, Jev, Save};
+    use SettingsFocus::{Cancel, Model, Save};
 
     let focus = app.settings.focus;
     match key.code {
@@ -146,18 +152,16 @@ fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppActi
             let backwards = key.code == KeyCode::BackTab
                 || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
             app.settings.focus = match (focus, backwards) {
-                (Groq, false) | (Save, true) => Jev,
-                (Jev, false) | (Cancel, true) => Save,
-                (Save, false) | (Groq, true) => Cancel,
-                (Cancel, false) | (Jev, true) => Groq,
+                (Model, false) | (Cancel, true) => Save,
+                (Save, false) | (Model, true) => Cancel,
+                (Cancel, false) | (Save, true) => Model,
             };
         }
         _ => {
-            let input = match focus {
-                Groq => &mut app.settings.groq_input,
-                Jev => &mut app.settings.jev_input,
-                Save | Cancel => return None,
-            };
+            if focus != Model {
+                return None;
+            }
+            let input = &mut app.settings.input;
             match key.code {
                 KeyCode::Backspace => {
                     input.pop();
@@ -564,7 +568,7 @@ fn handle_normal_mode_events(app: &mut App, key: event::KeyEvent) -> Option<AppA
                 return Some(AppAction::RetrySave);
             }
         }
-        KeyCode::Char('s') => app.enter_settings_view(app.settings.groq_from_env),
+        KeyCode::Char('s') => app.enter_settings_view(),
         KeyCode::Char('h') => {
             app.help_scroll = Some(0);
         }
@@ -1088,55 +1092,51 @@ mod tests {
     }
 
     #[test]
-    fn settings_form_masks_api_keys_and_moves_the_cursor_between_fields() {
+    fn settings_form_shows_the_model_and_tracks_the_cursor() {
         let mut app = App::default();
-        app.settings.groq_saved = true;
-        app.enter_settings_view(false);
+        app.settings.model = "test".to_owned();
+        app.enter_settings_view();
         let Ok(mut terminal) = Terminal::new(TestBackend::new(100, 30));
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
 
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
         assert!(terminal.backend().cursor_visible());
-        assert_eq!(terminal.backend().cursor_position(), (3, 3).into());
-        let screen = terminal.backend().buffer();
-        assert!((3..11).all(|column| screen[(column, 3)].symbol() == "*"));
-        assert_eq!(screen[(11, 3)].symbol(), " ");
-        assert_eq!(screen[(3, 6)].symbol(), " ");
+        assert_eq!(terminal.backend().cursor_position(), (7, 3).into());
+        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "t");
 
         handle_settings_events(&mut app, key(KeyCode::Char('a')));
         handle_settings_events(&mut app, key(KeyCode::Char('日')));
         handle_settings_events(&mut app, key(KeyCode::Backspace));
-        assert_eq!(app.settings.groq_input, "a");
+        assert_eq!(app.settings.input, "testa");
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().cursor_position(), (4, 3).into());
-        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "*");
-        assert_eq!(terminal.backend().buffer()[(4, 3)].symbol(), " ");
+        assert_eq!(terminal.backend().cursor_position(), (8, 3).into());
+        assert_eq!(terminal.backend().buffer()[(7, 3)].symbol(), "a");
 
-        handle_settings_events(&mut app, key(KeyCode::Tab));
-        assert!(app.settings.focus == SettingsFocus::Jev);
+        app.settings.input = "x".repeat(100);
+        handle_settings_events(&mut app, key(KeyCode::Char('z')));
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().cursor_position(), (3, 6).into());
+        assert_eq!(terminal.backend().buffer()[(95, 3)].symbol(), "z");
+        assert_eq!(terminal.backend().cursor_position(), (96, 3).into());
     }
 
     #[test]
     fn settings_form_routes_save_and_cancel() {
         let mut app = App::default();
-        app.enter_settings_view(false);
+        app.enter_settings_view();
         let Ok(mut terminal) = Terminal::new(TestBackend::new(100, 30));
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let enter = key(KeyCode::Enter);
         handle_settings_events(&mut app, key(KeyCode::Char('a')));
         handle_settings_events(&mut app, key(KeyCode::Tab));
-        assert!(handle_settings_events(&mut app, enter).is_none());
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
         assert!(!terminal.backend().cursor_visible());
         let screen = terminal.backend().buffer();
         assert!(
-            screen[(3, 8)]
+            screen[(3, 5)]
                 .modifier
                 .contains(Modifier::REVERSED | Modifier::UNDERLINED)
         );
-        assert_eq!(screen[(10, 8)].modifier, Modifier::REVERSED);
+        assert_eq!(screen[(10, 5)].modifier, Modifier::REVERSED);
         assert!(matches!(
             handle_settings_events(&mut app, enter),
             Some(AppAction::SaveSettings)
@@ -1144,25 +1144,23 @@ mod tests {
 
         let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
         handle_settings_events(&mut app, back_tab);
-        assert!(app.settings.focus == SettingsFocus::Jev);
-        handle_settings_events(&mut app, back_tab);
-        assert!(app.settings.focus == SettingsFocus::Groq);
+        assert!(app.settings.focus == SettingsFocus::Model);
         handle_settings_events(&mut app, back_tab);
         assert!(app.settings.focus == SettingsFocus::Cancel);
         assert!(handle_settings_events(&mut app, enter).is_none());
         assert!(app.view_mode == ViewMode::Menu);
-        assert_eq!(app.settings.groq_input, "");
+        assert_eq!(app.settings.input, "");
     }
 
     #[test]
     fn settings_escape_discards_unsaved_input() {
         let mut app = App::default();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
-        app.enter_settings_view(false);
+        app.enter_settings_view();
         handle_settings_events(&mut app, key(KeyCode::Char('b')));
         assert!(handle_settings_events(&mut app, key(KeyCode::Esc)).is_none());
         assert!(app.view_mode == ViewMode::Menu);
-        assert_eq!(app.settings.groq_input, "");
+        assert_eq!(app.settings.input, "");
     }
 
     #[test]

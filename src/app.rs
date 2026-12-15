@@ -26,31 +26,24 @@ pub enum ResetChoice {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum SettingsFocus {
-    Groq,
-    Jev,
+    Model,
     Save,
     Cancel,
 }
 
 pub struct SettingsState {
     pub focus: SettingsFocus,
-    pub groq_input: String,
-    pub jev_input: String,
-    pub groq_from_env: bool,
-    pub groq_saved: bool,
-    pub jev_saved: bool,
+    pub model: String,
+    pub input: String,
     return_mode: ViewMode,
 }
 
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
-            focus: SettingsFocus::Groq,
-            groq_input: String::new(),
-            jev_input: String::new(),
-            groq_from_env: false,
-            groq_saved: false,
-            jev_saved: false,
+            focus: SettingsFocus::Model,
+            model: crate::config::DEFAULT_MODEL.to_owned(),
+            input: String::new(),
             return_mode: ViewMode::Menu,
         }
     }
@@ -112,6 +105,7 @@ pub struct App {
     pub show_evaluation_overlay: bool,
     pub terminal_width: u16,
     pub terminal_height: u16,
+    pub missing_keys: Option<&'static str>,
     pub settings: SettingsState,
 }
 
@@ -147,6 +141,7 @@ impl Default for App {
             show_evaluation_overlay: false,
             terminal_width: crate::tui::MIN_WIDTH,
             terminal_height: crate::tui::MIN_HEIGHT,
+            missing_keys: None,
             settings: SettingsState::default(),
         }
     }
@@ -205,19 +200,16 @@ impl App {
         self.report_character_buttons = [Rect::ZERO; MENU_OPTIONS.len()];
     }
 
-    pub fn enter_settings_view(&mut self, groq_from_env: bool) {
+    pub fn enter_settings_view(&mut self) {
         self.settings.return_mode = self.view_mode;
         self.view_mode = ViewMode::Settings;
-        self.settings.focus = SettingsFocus::Groq;
-        self.settings.groq_input.clear();
-        self.settings.jev_input.clear();
-        self.settings.groq_from_env = groq_from_env;
+        self.settings.focus = SettingsFocus::Model;
+        self.settings.input.clone_from(&self.settings.model);
         self.status_message.clear();
     }
 
     pub fn return_from_settings(&mut self) {
-        self.settings.groq_input.clear();
-        self.settings.jev_input.clear();
+        self.settings.input.clear();
         self.view_mode = self.settings.return_mode;
         self.status_message = if self.view_mode == ViewMode::Normal {
             STATUS_NORMAL
@@ -372,15 +364,12 @@ mod tests {
     }
 
     #[test]
-    fn returning_from_settings_clears_entered_api_keys() {
+    fn returning_from_settings_discards_model_edits() {
         let mut app = App::default();
-        app.enter_settings_view(false);
-        app.settings.groq_input = "groq-secret".to_string();
-        app.settings.jev_input = "jev-secret".to_string();
-
+        app.enter_settings_view();
+        app.settings.input = "unsaved".to_string();
         app.return_from_settings();
-
-        assert_eq!(app.settings.groq_input, "");
-        assert_eq!(app.settings.jev_input, "");
+        app.enter_settings_view();
+        assert_eq!(app.settings.input, crate::config::DEFAULT_MODEL);
     }
 }

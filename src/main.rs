@@ -16,7 +16,6 @@ mod ui;
 use crate::{
     api_client::ApiClient,
     app::{App, SUMMARY_LINE_ENDING},
-    config::ApiKeys,
     error::AppError,
     evaluation::{
         JevEvaluation, Judgment, ParseEvaluationError, parse_improvements, parse_jev_response,
@@ -39,14 +38,20 @@ async fn main() -> Result<(), AppError> {
         }
     }
     let http_client = ApiClient::http_client()?;
-    if let Ok(keys) = config::load_api_keys() {
-        apply_key_state(&mut app, &http_client, keys);
-    } else {
-        app.api_client =
-            config::groq_api_key_from_env().map(|key| ApiClient::new(&http_client, key));
-        app.settings.groq_from_env = app.api_client.is_some();
-        app.status_message =
-            "設定を読み込めませんでした。config.toml を確認してください。".to_string();
+    app.api_client = config::api_key("GROQ_API_KEY").map(|key| ApiClient::new(&http_client, key));
+    app.jev_api_client =
+        config::api_key("JEV_API_KEY").map(|key| ApiClient::new(&http_client, key));
+    app.missing_keys = match (app.api_client.is_none(), app.jev_api_client.is_none()) {
+        (true, true) => Some("GROQ_API_KEY と JEV_API_KEY"),
+        (true, false) => Some("GROQ_API_KEY"),
+        (false, true) => Some("JEV_API_KEY"),
+        (false, false) => None,
+    };
+    match config::load_model() {
+        Ok(model) => app.settings.model = model,
+        Err(_) => {
+            app.status_message = "config.toml を読み込めません。既定モデルを使います。".to_string();
+        }
     }
     let mut tui = tui::init()?;
     let mut restore_guard = DropGuard::new(false, tui::restore_on_drop);
@@ -64,11 +69,11 @@ async fn main() -> Result<(), AppError> {
         if let Some(action) = events::handle_events(&mut app)? {
             match action {
                 AppAction::StartTraining => {
-                    handle_start_training(&mut app, &mut tui, &http_client).await?;
+                    handle_start_training(&mut app, &mut tui).await?;
                 }
                 AppAction::Evaluate => handle_evaluate(&mut app, &mut tui).await?,
                 AppAction::NextTraining => handle_next_training(&mut app, &mut tui).await?,
-                AppAction::SaveSettings => save_settings(&mut app, &http_client),
+                AppAction::SaveSettings => save_settings(&mut app),
                 AppAction::RetrySave => save_pending_evaluation(&mut app),
                 AppAction::ResetStats => reset_stats(&mut app),
             }
@@ -96,79 +101,42 @@ fn reset_stats(app: &mut App) {
     }
 }
 
-fn apply_key_state(app: &mut App, http_client: &reqwest::Client, keys: ApiKeys) {
-    app.settings.groq_from_env = keys.groq_from_env;
-    app.settings.groq_saved = keys.groq_saved;
-    app.settings.jev_saved = keys.jev.is_some();
-    app.api_client = keys.groq.map(|key| ApiClient::new(http_client, key));
-    app.jev_api_client = keys.jev.map(|key| ApiClient::new(http_client, key));
-}
-
-fn save_settings(app: &mut App, http_client: &reqwest::Client) {
-    let groq = app.settings.groq_input.trim();
-    let jev = app.settings.jev_input.trim();
-    if config::save_api_keys(
-        (!groq.is_empty()).then_some(groq),
-        (!jev.is_empty()).then_some(jev),
-    )
-    .is_err()
-    {
-        app.status_message = "API キーの保存に失敗しました。".to_string();
-        return;
-    }
-    if let Ok(keys) = config::load_api_keys() {
-        apply_key_state(app, http_client, keys);
-        app.settings.groq_input.clear();
-        app.settings.jev_input.clear();
-        app.return_from_settings();
-        app.status_message = "API キーを保存しました。".to_string();
-    } else {
-        app.status_message =
-            "設定の保存状態を確認できません。config.toml を確認してください。".to_string();
+fn save_settings(app: &mut App) {
+    match config::save_model(&app.settings.input) {
+        Ok(model) => {
+            app.settings.model = model;
+            app.return_from_settings();
+            app.status_message = "GroqCloud のモデルを保存しました。".to_string();
+        }
+        Err(_) => {
+            app.status_message =
+                "保存できません。config.toml と書き込み権限を確認してください。".to_string();
+        }
     }
 }
 
 async fn generate_text_for_training(app: &mut App) {
     let Some(client) = &app.api_client else {
-        app.apply_generation_error(&"Groq API キーを設定画面 (s) で設定してください。");
+        app.apply_generation_error(&"GROQ_API_KEY を設定して再起動してください。");
         return;
     };
-    match client.generate_text(&app.generate_text_prompt()).await {
+    match client
+        .send_chat_request(&app.settings.model, &app.generate_text_prompt())
+        .await
+    {
         Ok(text) => app.apply_generated_text(text),
         Err(error) => app.apply_generation_error(&safe_api_error_message("Groq", &error)),
     }
 }
 
-async fn handle_start_training(
-    app: &mut App,
-    tui: &mut tui::Tui,
-    http_client: &reqwest::Client,
-) -> Result<(), AppError> {
-    let key = match config::load_groq_api_key() {
-        Ok(Some(key)) => key,
-        Ok(None) => {
-            app.status_message = "Groq API キーを設定画面 (s) で設定してください。".to_string();
-            return Ok(());
-        }
-        Err(_) => {
-            app.status_message =
-                "設定を読み込めません。config.toml を確認してください。".to_string();
-            return Ok(());
-        }
+async fn handle_start_training(app: &mut App, tui: &mut tui::Tui) -> Result<(), AppError> {
+    let Some(client) = &app.api_client else {
+        app.status_message = "GROQ_API_KEY を設定して再起動してください。".to_string();
+        return Ok(());
     };
-    let client = ApiClient::new(http_client, key);
     if let Err(error) = client.validate_credentials().await {
         app.status_message = safe_api_error_message("Groq", &error);
         return Ok(());
-    }
-    app.api_client = Some(client);
-    if let Ok(keys) = config::load_api_keys() {
-        app.settings.groq_from_env = keys.groq_from_env;
-        app.settings.groq_saved = keys.groq_saved;
-        app.settings.jev_saved = keys.jev.is_some();
-        app.jev_api_client = keys.jev.map(|key| ApiClient::new(http_client, key));
-    } else {
-        app.jev_api_client = None;
     }
     app.begin_training_generation(false);
     tui.draw(|frame| ui::render(app, frame))?;
@@ -184,17 +152,17 @@ async fn handle_evaluate(app: &mut App, tui: &mut tui::Tui) -> Result<(), AppErr
         return Ok(());
     };
     let Some(jev_client) = &app.jev_api_client else {
-        app.fail_evaluation_request(&"Jev API キーを設定画面 (s) で設定してください。");
+        app.fail_evaluation_request(&"JEV_API_KEY を設定して再起動してください。");
         return Ok(());
     };
     let Some(groq_client) = &app.api_client else {
-        app.fail_evaluation_request(&"Groq API キーを設定画面 (s) で設定してください。");
+        app.fail_evaluation_request(&"GROQ_API_KEY を設定して再起動してください。");
         return Ok(());
     };
     let summary = app.summary_input.lines().join(SUMMARY_LINE_ENDING);
     match evaluate_responses(
         jev_client.evaluate_with_jev(original_text, &summary),
-        groq_client.evaluate_summary(original_text, &summary),
+        groq_client.evaluate_summary(&app.settings.model, original_text, &summary),
     )
     .await
     {
@@ -243,7 +211,7 @@ async fn evaluate_responses(
 fn safe_api_error_message(service: &str, error: &AppError) -> String {
     match error {
         AppError::InvalidApiKey => {
-            format!("{service} API キーが無効です。設定画面 (s) で確認してください。")
+            format!("{service} API キーが無効です。環境変数を確認してください。")
         }
         AppError::ApiClientInitialization => error.to_string(),
         AppError::HttpStatus(status) => format!("{service} API が HTTP {status} を返しました。"),

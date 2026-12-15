@@ -45,33 +45,26 @@
 
 ### API キーの設定
 
-文章生成には [GroqCloud](https://console.groq.com/keys) の API キー、読解の評価には [TypeSafe AI](https://docs.typesafe.ai/introduction) の Jev API キーが必要です。起動後にタイトル画面の `s` で設定画面を開き、両方のキーを保存できます。保存済みキーの値は画面に再表示されません。
+練習文の生成には [GroqCloud](https://console.groq.com/keys) のキーが必要です。
+要約の評価には GroqCloud と [TypeSafe AI](https://docs.typesafe.ai/introduction) の Jev の両方のキーが必要です。
+起動前に、同じ端末で次の環境変数を設定してください。
 
-Groq キーは以下の方法でも設定できます。環境変数が設定ファイルより優先されます。Jev キーは設定画面または設定ファイルで設定します。
+```sh
+export GROQ_API_KEY="your_groq_api_key"
+export JEV_API_KEY="your_jev_api_key"
+```
 
-1. **環境変数 (推奨)**:
-   `GROQ_API_KEY` 環境変数を設定します。
+キーは環境変数からのみ取得します。未設定または空白だけの場合は、タイトル画面に不足している変数名を表示します。
+`Enter` または `Esc` で警告を閉じられます。環境変数を設定した後はアプリを再起動してください。
 
-   ```sh
-   export GROQ_API_KEY="your_api_key_here"
-   ```
+**旧版から移行する場合は、モデルを保存する前にキーを環境変数へ移してください。**
+旧版の `config.toml` の `api_key` と `jev_api_key` は使いません。モデルを保存すると、この 2 項目を削除します。
 
-2. **設定ファイル**:
-   以下のパスに設定ファイル `config.toml` を手動で作成し、API キーを設定します。
+### GroqCloud のモデル
 
-   **ファイルパス**:
-   - **Linux**: `~/.config/yomitore/config.toml`
-   - **macOS**: `~/Library/Application Support/yomitore/config.toml`
-   - **Windows**: `%APPDATA%\yomitore\config.toml`
-
-   **内容**:
-
-   ```toml
-   api_key = "your_api_key_here"
-   jev_api_key = "your_jev_api_key_here"
-   ```
-
-   ※ アプリケーション起動時に、このファイルに有効なキーが保存されている場合は、自動的に読み込まれます。
+タイトル画面またはトレーニングの通常モードで `s` を押し、モデル ID を編集します。
+`Tab` で `Save` に移動し、`Enter` で保存します。保存後の練習文と改善点の生成に適用します。
+空欄で保存すると、既定の `openai/gpt-oss-120b` に戻ります。
 
 ## 実行方法
 
