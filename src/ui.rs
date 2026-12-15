@@ -300,7 +300,8 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
         frame,
         *body_area,
         &app.stats,
-        &mut reports::ReportScroll {
+        &mut reports::ReportState {
+            cells: &mut app.heatmap_cells,
             daily: &mut app.report_scroll,
             weekly: &mut app.weekly_report_scroll,
         },
@@ -314,9 +315,51 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
         false,
     );
 
-    if let Some(choice) = app.report_reset_choice {
+    let area = app.calculate_overlay_area();
+    if let Some(history) = &mut app.feedback_history {
+        let lines = feedback_lines(&app.stats.results, history.date);
+        let title = format!("{} 指摘の履歴 (↑/↓・j/k | Esc:閉じる)", history.date);
+        render_scrollable_overlay(frame, area, &mut history.scroll, &title, lines);
+    } else if let Some(choice) = app.report_reset_choice {
         render_report_reset_dialog(frame, choice);
     }
+}
+
+fn feedback_lines(
+    results: &[crate::models::TrainingResult],
+    date: jiff::civil::Date,
+) -> Vec<Line<'static>> {
+    let zone = jiff::tz::TimeZone::system();
+    let mut lines = Vec::new();
+    for result in crate::stats_analysis::results_on_date(results, date, &zone) {
+        let local = zone.to_datetime(result.timestamp);
+        let time = local.strftime("%H:%M:%S");
+        let heading = if result.character_count == 0 {
+            time.to_string()
+        } else {
+            format!("{time}  {}字", result.character_count)
+        };
+        lines.push(Line::from(Span::raw(heading).cyan().bold()));
+        match &result.outcome {
+            crate::models::RecordedOutcome::Evaluated { evaluation } => {
+                let display = format_evaluation_display(
+                    &evaluation.scores,
+                    evaluation.total_score,
+                    evaluation.judgment,
+                    &evaluation.improvements,
+                );
+                lines.extend(display.lines);
+            }
+            crate::models::RecordedOutcome::Migrated(_) => {
+                lines.push(Line::raw("この回の指摘は保存されていません。"));
+            }
+        }
+        lines.push(Line::default());
+    }
+    if lines.is_empty() {
+        lines.push(Line::raw("この日の記録はありません。"));
+    }
+    lines
 }
 
 pub fn report_reset_button(area: Rect) -> Rect {
@@ -543,16 +586,32 @@ fn settings_buttons(focused: SettingsFocus) -> Line<'static> {
 }
 
 fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: &mut u16, help_content: &str) {
+    render_scrollable_overlay(
+        frame,
+        area,
+        scroll,
+        "ヘルプ (↑/↓ or j/k:スクロール | h:閉じる)",
+        help::styled_lines(help_content),
+    );
+}
+
+fn render_scrollable_overlay<'a>(
+    frame: &mut Frame,
+    area: Rect,
+    scroll: &mut u16,
+    title: &str,
+    source: impl IntoIterator<Item = Line<'a>>,
+) {
     prepare_overlay(frame, area);
     let block = Block::default()
-        .title("ヘルプ (↑/↓ or j/k:スクロール | h:閉じる)")
+        .title(title)
         .title_alignment(Alignment::Center)
         .borders(Borders::ALL);
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let lines = wrap_lines_to_cells(help::styled_lines(help_content), inner.width);
+    let lines = wrap_lines_to_cells(source, inner.width);
     let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
     *scroll = (*scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
     frame.render_widget(Paragraph::new(lines).scroll((*scroll, 0)), inner);

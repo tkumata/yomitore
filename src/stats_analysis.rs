@@ -11,6 +11,16 @@ use std::ops::{
 
 const HOURS_PER_WEEK: i64 = 168;
 
+pub fn results_on_date<'a>(
+    results: &'a [TrainingResult],
+    date: Date,
+    zone: &'a TimeZone,
+) -> impl Iterator<Item = &'a TrainingResult> {
+    results
+        .iter()
+        .filter(move |result| zone.to_datetime(result.timestamp).date() == date)
+}
+
 pub fn calculate_daily_stats(
     results: &[TrainingResult],
     days: usize,

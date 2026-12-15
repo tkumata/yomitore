@@ -191,7 +191,8 @@ fn render_evaluation_summary(
     lines
 }
 
-pub struct ReportScroll<'a> {
+pub struct ReportState<'a> {
+    pub cells: &'a mut Vec<(Position, Date)>,
     pub daily: &'a mut u16,
     pub weekly: &'a mut u16,
 }
@@ -200,9 +201,10 @@ pub fn render_unified_report(
     frame: &mut Frame,
     area: Rect,
     stats: &TrainingStats,
-    scroll: &mut ReportScroll<'_>,
+    view: &mut ReportState<'_>,
     character_count: Option<u16>,
 ) -> [Rect; MENU_OPTIONS.len()] {
+    view.cells.clear();
     let now = Timestamp::now();
     let block = Block::default().title("レポート (r: 閉じる)");
 
@@ -237,8 +239,8 @@ pub fn render_unified_report(
         return buttons;
     };
 
-    render_daily_section(frame, *monthly_area, stats, now, scroll.daily);
-    render_weekly_section(frame, *weekly_area, stats, now, scroll.weekly);
+    render_daily_section(frame, *monthly_area, stats, now, view);
+    render_weekly_section(frame, *weekly_area, stats, now, view.weekly);
     buttons
 }
 
@@ -273,7 +275,7 @@ fn render_daily_section(
     area: Rect,
     stats: &TrainingStats,
     now: Timestamp,
-    daily_scroll: &mut u16,
+    view: &mut ReportState<'_>,
 ) {
     let zone = TimeZone::system();
     let today = zone.to_datetime(now).date();
@@ -287,15 +289,32 @@ fn render_daily_section(
     frame.render_widget(monthly_block, area);
     let mut lines = render_evaluation_summary(stats, days, today, &zone);
     lines.push(Line::default());
-    let heatmap =
-        create_heatmap_for_date(&daily_stats, today, days, usize::from(monthly_inner.width));
+    let header_rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let heatmap = create_heatmap_for_date(
+        &daily_stats,
+        today,
+        days,
+        usize::from(monthly_inner.width),
+        view.cells,
+    );
     lines.extend(heatmap.lines);
     let max_scroll = lines
         .len()
         .saturating_sub(usize::from(monthly_inner.height));
-    *daily_scroll = (*daily_scroll).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    *view.daily = (*view.daily).min(u16::try_from(max_scroll).unwrap_or(u16::MAX));
+    view.cells.retain_mut(|(position, _)| {
+        let Some(row) = (header_rows + position.y).checked_sub(*view.daily) else {
+            return false;
+        };
+        if row >= monthly_inner.height || position.x >= monthly_inner.width {
+            return false;
+        }
+        position.x += monthly_inner.x;
+        position.y = monthly_inner.y + row;
+        true
+    });
     frame.render_widget(
-        Paragraph::new(lines).scroll((*daily_scroll, 0)),
+        Paragraph::new(lines).scroll((*view.daily, 0)),
         monthly_inner,
     );
 }
@@ -335,6 +354,7 @@ fn create_heatmap_for_date(
     today: Date,
     days: usize,
     width: usize,
+    cells: &mut Vec<(Position, Date)>,
 ) -> Text<'static> {
     let mut lines = Vec::new();
 
@@ -376,13 +396,16 @@ fn create_heatmap_for_date(
             let mut line_spans = Vec::new();
             line_spans.push(Span::raw(format!("{weekday_label}{HEATMAP_LABEL_SUFFIX}")));
 
-            for week_start in weeks {
+            let row = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+            for (column, week_start) in (HEATMAP_LABEL_WIDTH..).zip(weeks) {
                 let date = *week_start + DateSpan::new().days(weekday_index);
                 if date < start_date || date > today {
                     line_spans.push(Span::raw(HEATMAP_EMPTY_CELL));
                     continue;
                 }
 
+                let column = u16::try_from(column).unwrap_or(u16::MAX);
+                cells.push((Position::new(column, row), date));
                 let style = daily_stats.get(&date).map_or_else(
                     || Style::default().fg(Color::DarkGray),
                     get_heatmap_cell_style,
@@ -623,7 +646,8 @@ mod tests {
                 frame,
                 frame.area(),
                 &stats,
-                &mut ReportScroll {
+                &mut ReportState {
+                    cells: &mut Vec::new(),
                     daily: scroll,
                     weekly,
                 },
@@ -814,7 +838,13 @@ mod tests {
                 },
             ),
         ]);
-        let heatmap = create_heatmap_for_date(&daily_stats, today, daily_report_days(today), 80);
+        let heatmap = create_heatmap_for_date(
+            &daily_stats,
+            today,
+            daily_report_days(today),
+            80,
+            &mut Vec::new(),
+        );
         let last_cell_color = |row: usize| {
             heatmap
                 .lines
@@ -872,7 +902,13 @@ mod tests {
                 },
             ),
         ]);
-        let heatmap = create_heatmap_for_date(&daily_stats, today, daily_report_days(today), 80);
+        let heatmap = create_heatmap_for_date(
+            &daily_stats,
+            today,
+            daily_report_days(today),
+            80,
+            &mut Vec::new(),
+        );
         let cyan_squares = heatmap.lines.iter().filter_map(|line| {
             line.spans
                 .iter()
@@ -912,6 +948,7 @@ mod tests {
             today,
             daily_report_days(today),
             80,
+            &mut Vec::new(),
         ))
         .join("\n");
 
@@ -931,7 +968,13 @@ mod tests {
     fn heatmap_uses_compact_week_columns_below_month_labels() -> Result<(), String> {
         let today = date(2025, 12, 31)?;
         let expected_cell_count = 53;
-        let heatmap = create_heatmap_for_date(&HashMap::new(), today, daily_report_days(today), 80);
+        let heatmap = create_heatmap_for_date(
+            &HashMap::new(),
+            today,
+            daily_report_days(today),
+            80,
+            &mut Vec::new(),
+        );
         if heatmap
             .lines
             .iter()
@@ -979,12 +1022,12 @@ mod tests {
     )]
     fn heatmap_aligns_month_starts_in_wrapped_weeks() -> Result<(), String> {
         let today = date(2026, 11, 2)?;
-        let rendered = create_heatmap_for_date(&HashMap::new(), today, 32, 10);
+        let rendered = create_heatmap_for_date(&HashMap::new(), today, 32, 10, &mut Vec::new());
         let lines = text_content(rendered);
         assert_eq!(lines.first().map(String::as_str), Some(""));
         assert_eq!(lines.get(8).map(String::as_str), Some("    11月"));
 
-        let rendered = create_heatmap_for_date(&HashMap::new(), today, 33, 12);
+        let rendered = create_heatmap_for_date(&HashMap::new(), today, 33, 12, &mut Vec::new());
         let lines = text_content(rendered);
         assert_eq!(lines.first().map(String::as_str), Some("   10月 11月"));
         Ok(())
@@ -1015,6 +1058,7 @@ mod tests {
             today,
             daily_report_days(today),
             80,
+            &mut Vec::new(),
         ));
         let saturday_row = lines
             .get(7)
