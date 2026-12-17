@@ -18,6 +18,12 @@
 | ヘルプのビルド時変換、埋め込み、表示 | [build.rs](../../build.rs)、[help.rs](../../src/help.rs)、[ui.rs](../../src/ui.rs) のヘルプ描画テスト |
 | 最低対応 Rust バージョン、依存関係、整形、リント、依存検査 | [Cargo.toml](../../Cargo.toml)、[Cargo.lock](../../Cargo.lock)、[clippy.toml](../../clippy.toml)、[deny.toml](../../deny.toml)、[Makefile](../../Makefile)、[Check ワークフロー](../../.github/workflows/check.yml) |
 
+## 設定画面
+
+モデル ID の入力欄を左クリックすると、その欄にフォーカスが移る。
+空欄で保存した場合の既定値を入力欄の下に示す。
+その次の行に [Groq Playground](https://console.groq.com/playground) の URL を表示する。
+
 ## GitHub Releases の保持
 
 [Issue #87](https://github.com/tkumata/yomitore/issues/87) に基づく運用である。[Release ワークフロー](../../.github/workflows/release.yml) は、新規公開が成功した場合と対象バージョンが公開済みの場合に保持処理を実行する。

@@ -506,14 +506,15 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     settings.category_buttons.clear();
     settings.delete_buttons.clear();
     settings.add_button = Rect::default();
+    settings.model_input = Rect::default();
     settings.category_input = Rect::default();
     let block = Block::default()
-        .title("練習文のカテゴリと GroqCloud のモデル設定")
+        .title(" 設定 ")
         .borders(Borders::ALL)
         .padding(Padding::new(2, 2, 1, 1));
     let inner = block.inner(frame.area());
     frame.render_widget(block, frame.area());
-    if inner.height < 15 || inner.width < 72 {
+    if inner.height < 18 || inner.width < 72 {
         frame.render_widget("端末を広げてください。", inner);
         return;
     }
@@ -524,6 +525,7 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     frame.render_widget("[", field);
     frame.render_widget(Line::raw("]").right_aligned(), field);
     let model_row = field.inner(Margin::new(1, 0));
+    settings.model_input = model_row;
     let model = Line::from(settings.input.as_str());
     let width = u16::try_from(model.width()).unwrap_or(u16::MAX);
     let scroll = width.saturating_sub(model_row.width - 1);
@@ -537,12 +539,16 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     );
     frame.render_widget(hint, row(inner.y + 2));
     frame.render_widget(
-        "カテゴリ (複数選択可) | クリック/Space で選択切替 | Delete で削除".yellow(),
-        row(inner.y + 4),
+        "詳細は Groq (https://console.groq.com/playground) を参照。",
+        row(inner.y + 3),
     );
-    let list = Rect::new(inner.x, inner.y + 5, inner.width, inner.height - 12);
+    frame.render_widget(
+        "カテゴリ (複数選択可) | クリック/Space で選択切替 | Delete で削除".yellow(),
+        row(inner.y + 6),
+    );
+    let list = Rect::new(inner.x, inner.y + 7, inner.width, inner.height - 15);
     let list_bottom = render_categories(settings, frame, list);
-    let y = list_bottom + 1;
+    let y = list_bottom + 2;
     frame.render_widget("新しいカテゴリ (20 文字まで)".yellow(), row(y));
     settings.category_input = Rect::new(inner.x + 1, y + 1, 40, 1);
     let name = Line::from(settings.new_category.as_str());
@@ -570,11 +576,6 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     frame.render_widget(
         "Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル",
         row(footer),
-    );
-    frame.render_widget(
-        "保存すると config.toml から旧 API キーを削除します。先に環境変数へ移してください。"
-            .yellow(),
-        row(footer + 1),
     );
 }
 
