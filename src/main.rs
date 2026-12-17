@@ -109,14 +109,14 @@ fn reset_stats(app: &mut App) {
 }
 
 fn save_settings(app: &mut App) {
-    if app.settings.selected.is_empty() {
+    if app.settings.draft.selected.is_empty() {
         "カテゴリを 1 つ以上選択してください。".clone_into(&mut app.status_message);
         return;
     }
-    match config::save_settings(&app.settings.input, &app.settings.selected) {
+    match config::save_settings(&app.settings.input, &app.settings.draft) {
         Ok(model) => {
             app.settings.model = model;
-            app.settings.categories.clone_from(&app.settings.selected);
+            app.settings.categories.clone_from(&app.settings.draft);
             app.return_from_settings();
             app.status_message = "設定を保存しました。".to_string();
         }
@@ -133,7 +133,7 @@ async fn generate_text_for_training(app: &mut App) {
         return;
     };
     let Some(prompt) =
-        category::generate_text_prompt(&app.settings.categories, app.character_count)
+        category::generate_text_prompt(&app.settings.categories.selected, app.character_count)
     else {
         app.apply_generation_error(&"設定でカテゴリを選択してください。");
         return;

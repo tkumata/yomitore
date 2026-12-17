@@ -66,6 +66,11 @@ export JEV_API_KEY="your_jev_api_key"
 初期状態では自治体文書風と新聞紙風を選択しています。
 歴史、医学、古典力学、電磁気学、量子力学、天文学も選べます。
 
+新しいカテゴリを追加するには、入力欄に 1 行で 20 文字以内の名前を入力します。
+`追加` をクリックするか、`Tab` で `追加` に移動して `Enter` を押します。
+追加したカテゴリは選択済みになります。選択を外して保存しても候補に残ります。
+抽選で選ばれた名前は GroqCloud に送信されます。
+
 1. `[ ]` または名前を左クリックします。`[x]` が付いた項目が抽選対象です。
    キーボードでは `Tab` または `Shift+Tab` で移動し、`Space` で切り替えます。
 2. 1 つ以上選び、`Save` に移動して `Enter` を押します。
@@ -103,7 +108,7 @@ export JEV_API_KEY="your_jev_api_key"
 
    実行ファイルは `target/release/yomitore` に配置されます。
 
-## インストール
+## インストール (ソースコードから)
 
 ```sh
 cargo install --locked cargo-deny
@@ -111,6 +116,10 @@ make install
 ```
 
 `~/.cargo/bin` にインストールされます。
+
+## インストール (GitHub Releases から)
+
+<https://github.com/tkumata/yomitore/releases> から最新版をダウンロードし、解凍して yomitore をパスが通ったディレクトリに置いてください。
 
 GitHub Releases の配布アーカイブには、MPL 2.0 を宣言する crates.io の依存クレートのソースとライセンス情報を同梱します。同梱したクレートとバージョンは `third-party-sources/README.txt` で確認できます。
 

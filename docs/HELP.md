@@ -140,6 +140,11 @@ export JEV_API_KEY="your_jev_api_key"
 初期状態では自治体文書風と新聞紙風を選択しています。
 歴史、医学、古典力学、電磁気学、量子力学、天文学も選べます。
 
+新しいカテゴリを追加するには、入力欄に 1 行で 20 文字以内の名前を入力します。
+`追加` をクリックするか、`Tab` で `追加` に移動して `Enter` を押します。
+追加したカテゴリは選択済みになります。選択を外して保存しても候補に残ります。
+抽選で選ばれた名前は GroqCloud に送信されます。
+
 1. `[ ]` または名前を左クリックします。`[x]` が付いた項目が抽選対象です。
    キーボードでは `Tab` または `Shift+Tab` で移動し、`Space` で切り替えます。
 2. 1 つ以上選び、`Save` に移動して `Enter` を押します。
@@ -155,14 +160,15 @@ export JEV_API_KEY="your_jev_api_key"
 空欄で保存すると、既定の `openai/gpt-oss-120b` に戻ります。
 
 - `Backspace` で末尾の文字を削除します。
-- `Tab` と `Shift+Tab` で入力欄、`Save`、`Cancel`、カテゴリの間を移動します。
+- `Tab` と `Shift+Tab` でモデル、カテゴリ一覧、新しいカテゴリ、`追加`、`Save`、`Cancel`の間を移動します。
 - `Cancel` で `Enter` を押すか、`Esc` を押すと編集を取り消します。
 
 設定ファイルの例を示します。
 
 ```toml
 groq_model = "openai/gpt-oss-120b"
-categories = ["歴史", "天文学"]
+custom_categories = ["海洋生物"]
+categories = ["歴史", "海洋生物"]
 ```
 
 - Linux では `~/.config/yomitore/config.toml`
