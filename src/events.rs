@@ -61,6 +61,8 @@ fn handle_settings_click(app: &mut App, position: Position) -> Option<AppAction>
     }
     if app.settings.cancel_button.contains(position) {
         app.return_from_settings();
+    } else if app.settings.model_input.contains(position) {
+        app.settings.focus = SettingsFocus::Model;
     } else if app.settings.category_input.contains(position) {
         app.settings.focus = SettingsFocus::NewCategory;
     } else if app.settings.add_button.contains(position) {
@@ -1185,6 +1187,32 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_visible_model_input_restores_focus() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        let mut terminal = Terminal::new(TestBackend::new(78, 22)).unwrap();
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.settings.focus = SettingsFocus::NewCategory;
+        handle_mouse_event(&mut app, click);
+        assert_eq!(app.settings.focus, SettingsFocus::Model);
+        let key = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE);
+        handle_settings_events(&mut app, key);
+        assert!(app.settings.input.ends_with('x'));
+
+        app.settings.focus = SettingsFocus::NewCategory;
+        terminal.backend_mut().resize(77, 22);
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        handle_mouse_event(&mut app, click);
+        assert_eq!(app.settings.focus, SettingsFocus::NewCategory);
+    }
+
+    #[test]
     fn settings_form_routes_save() {
         let mut app = App::default();
         app.enter_settings_view();
@@ -1268,9 +1296,12 @@ mod tests {
         crate::save_settings(&mut app);
         let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
         let screen = terminal.backend().buffer();
-        assert_eq!(screen[(3, 9)].symbol(), " ");
-        assert_eq!(screen[(3, 10)].symbol(), "新");
-        assert_eq!(screen[(3, 12)].symbol(), " ");
+        for row in [6, 7, 11, 12] {
+            assert!((3..117).all(|column| screen[(column, row)].symbol() == " "));
+        }
+        assert_eq!(screen[(3, 8)].symbol(), "カ");
+        assert_eq!(screen[(3, 13)].symbol(), "新");
+        assert_eq!(screen[(3, 15)].symbol(), " ");
         assert_eq!(screen[(4, 39)].symbol(), "S");
         assert_eq!(screen[(3, 40)].symbol(), "カ");
         assert_eq!(screen[(3, 40)].fg, Color::Red);
@@ -1279,8 +1310,8 @@ mod tests {
         app.add_category();
         let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
         let screen = terminal.backend().buffer();
-        assert_eq!(screen[(3, 12)].symbol(), "同");
-        assert_eq!(screen[(3, 12)].fg, Color::Red);
+        assert_eq!(screen[(3, 15)].symbol(), "同");
+        assert_eq!(screen[(3, 15)].fg, Color::Red);
         assert_eq!(screen[(3, 40)].symbol(), " ");
     }
 
@@ -1292,13 +1323,13 @@ mod tests {
         app.add_category();
         app.settings.new_category = "海".into();
         app.add_category();
-        let mut terminal = Terminal::new(TestBackend::new(100, 19)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(100, 22)).unwrap();
         terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
         let screen = terminal.backend().buffer();
-        assert_eq!(screen[(3, 11)].symbol(), "新");
-        assert_eq!(screen[(4, 13)].symbol(), "S");
-        assert_eq!(screen[(11, 13)].symbol(), "C");
-        assert_eq!(screen[(3, 14)].symbol(), "同");
+        assert_eq!(screen[(3, 14)].symbol(), "新");
+        assert_eq!(screen[(4, 16)].symbol(), "S");
+        assert_eq!(screen[(11, 16)].symbol(), "C");
+        assert_eq!(screen[(3, 17)].symbol(), "同");
     }
 
     #[test]
@@ -1318,18 +1349,18 @@ mod tests {
                 },
             );
         };
-        assert_eq!(terminal.backend().buffer()[(4, 7)].symbol(), "x");
-        click(&mut app, 3, 7);
-        click(&mut app, 25, 7);
+        assert_eq!(terminal.backend().buffer()[(4, 9)].symbol(), "x");
+        click(&mut app, 3, 9);
+        click(&mut app, 25, 9);
         assert_eq!(app.settings.draft.selected, [] as [&str; 0]);
         crate::save_settings(&mut app);
         assert!(app.view_mode == ViewMode::Settings);
         assert!(matches!(app.settings.error, Some(SettingsError::Save(_))));
-        click(&mut app, 61, 8);
-        click(&mut app, 39, 7);
+        click(&mut app, 61, 10);
+        click(&mut app, 39, 9);
         let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().buffer()[(4, 7)].symbol(), " ");
-        assert_eq!(terminal.backend().buffer()[(58, 8)].symbol(), "x");
+        assert_eq!(terminal.backend().buffer()[(4, 9)].symbol(), " ");
+        assert_eq!(terminal.backend().buffer()[(58, 10)].symbol(), "x");
         assert_eq!(app.settings.draft.selected, ["天文学", "歴史"]);
         let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
         for _ in 0..5 {
@@ -1352,7 +1383,7 @@ mod tests {
         let click = |column| MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column,
-            row: 11,
+            row: 14,
             modifiers: KeyModifiers::NONE,
         };
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
@@ -1365,11 +1396,11 @@ mod tests {
         assert_eq!(app.settings.new_category, name);
         terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
         let screen = terminal.backend().buffer();
-        assert_eq!(screen[(42, 11)].symbol(), "海");
-        assert_eq!(screen[(44, 11)].symbol(), "]");
-        assert_eq!(screen[(47, 11)].symbol(), "追");
-        assert_eq!(screen[(46, 11)].modifier, Modifier::REVERSED);
-        assert_eq!(screen[(51, 11)].modifier, Modifier::REVERSED);
+        assert_eq!(screen[(42, 14)].symbol(), "海");
+        assert_eq!(screen[(44, 14)].symbol(), "]");
+        assert_eq!(screen[(47, 14)].symbol(), "追");
+        assert_eq!(screen[(46, 14)].modifier, Modifier::REVERSED);
+        assert_eq!(screen[(51, 14)].modifier, Modifier::REVERSED);
         handle_mouse_event(&mut app, click(47));
         assert_eq!(app.settings.new_category, "");
         assert!(app.settings.draft.selected.contains(&name));
@@ -1397,13 +1428,13 @@ mod tests {
         app.settings.draft.custom = vec!["海".repeat(20), "海洋生物".into()];
         let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
         terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
-        assert_eq!(terminal.backend().buffer()[(49, 9)].symbol(), "[");
-        assert_eq!(terminal.backend().buffer()[(17, 10)].symbol(), "[");
-        assert_eq!(terminal.backend().buffer()[(3, 12)].symbol(), "新");
+        assert_eq!(terminal.backend().buffer()[(49, 11)].symbol(), "[");
+        assert_eq!(terminal.backend().buffer()[(17, 12)].symbol(), "[");
+        assert_eq!(terminal.backend().buffer()[(3, 15)].symbol(), "新");
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 49,
-            row: 9,
+            row: 11,
             modifiers: KeyModifiers::NONE,
         };
         handle_mouse_event(&mut app, click);
@@ -1414,23 +1445,23 @@ mod tests {
     fn scrolled_category_click_toggles_the_visible_name() {
         let mut app = App::default();
         app.enter_settings_view();
-        for index in 0..28 {
+        for index in 0..25 {
             app.settings.new_category = format!("項目{index}");
             app.add_category();
         }
         let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
         terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
-        assert_eq!(terminal.backend().buffer()[(11, 9)].symbol(), "1");
+        assert_eq!(terminal.backend().buffer()[(11, 11)].symbol(), "1");
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 4,
-            row: 9,
+            row: 11,
             modifiers: KeyModifiers::NONE,
         };
         handle_mouse_event(&mut app, click);
         let selected = &app.settings.draft.selected;
         assert!(!selected.iter().any(|name| name == "項目1"));
-        assert_eq!(terminal.backend().buffer()[(15, 9)].symbol(), "削");
+        assert_eq!(terminal.backend().buffer()[(15, 11)].symbol(), "削");
         handle_mouse_event(
             &mut app,
             MouseEvent {
@@ -1439,11 +1470,11 @@ mod tests {
             },
         );
         assert_eq!(app.settings.draft.custom.get(1).unwrap(), "項目2");
-        assert_eq!(app.settings.draft.custom.len(), 27);
+        assert_eq!(app.settings.draft.custom.len(), 24);
         app.settings.focus = SettingsFocus::Category(crate::category::ALL.len());
         terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
-        assert_eq!(terminal.backend().buffer()[(11, 9)].symbol(), "0");
-        assert_eq!(terminal.backend().buffer()[(4, 9)].symbol(), "x");
+        assert_eq!(terminal.backend().buffer()[(11, 11)].symbol(), "0");
+        assert_eq!(terminal.backend().buffer()[(4, 11)].symbol(), "x");
     }
 
     #[test]
