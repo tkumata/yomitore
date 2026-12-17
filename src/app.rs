@@ -34,7 +34,14 @@ pub enum SettingsFocus {
     Add,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettingsError {
+    Add(&'static str),
+    Save(&'static str),
+}
+
 pub struct SettingsState {
+    pub error: Option<SettingsError>,
     pub focus: SettingsFocus,
     pub model: String,
     pub input: String,
@@ -53,6 +60,7 @@ pub struct SettingsState {
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
+            error: None,
             focus: SettingsFocus::Model,
             model: crate::config::DEFAULT_MODEL.to_owned(),
             input: String::new(),
@@ -211,7 +219,7 @@ impl App {
         self.settings.focus = SettingsFocus::Model;
         self.settings.draft.clone_from(&self.settings.categories);
         self.settings.input.clone_from(&self.settings.model);
-        self.status_message.clear();
+        self.settings.error = None;
     }
 
     pub fn toggle_category(&mut self, index: usize) {
@@ -224,14 +232,14 @@ impl App {
         } else {
             selected.push(category);
         }
-        self.status_message.clear();
+        self.settings.error = None;
     }
 
     pub fn delete_category(&mut self, index: usize) {
         if self.settings.draft.remove_custom(index) {
             let last = category::ALL.len() + self.settings.draft.custom.len() - 1;
             self.settings.focus = SettingsFocus::Category(index.min(last));
-            self.status_message.clear();
+            self.settings.error = None;
         }
     }
 
@@ -239,14 +247,14 @@ impl App {
         let settings = &mut self.settings;
         let name = settings.new_category.trim();
         if let Err(message) = settings.draft.register(name) {
-            message.clone_into(&mut self.status_message);
+            settings.error = Some(SettingsError::Add(message));
             settings.focus = SettingsFocus::NewCategory;
             return;
         }
         settings.draft.selected.push(name.to_owned());
         settings.new_category.clear();
         settings.focus = SettingsFocus::Add;
-        self.status_message.clear();
+        settings.error = None;
     }
 
     pub fn return_from_settings(&mut self) {

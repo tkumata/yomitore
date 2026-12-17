@@ -1,4 +1,6 @@
-use crate::app::{App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, ViewMode};
+use crate::app::{
+    App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsError, SettingsFocus, ViewMode,
+};
 use crate::evaluation::{FEEDBACK_LABELS, JevEvaluation, Judgment, Outcome, SCORE_LABELS};
 use crate::help;
 use crate::reports;
@@ -551,7 +553,15 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     frame.render_widget("[                                        ]", row(y + 1));
     frame.render_widget(name, settings.category_input);
     render_settings_buttons(settings, frame, row(y + 1));
-    frame.render_widget(app.status_message.as_str(), row(y + 2));
+    match &settings.error {
+        Some(SettingsError::Add(message)) => {
+            frame.render_widget(message.red(), row(settings.add_button.bottom()));
+        }
+        Some(SettingsError::Save(message)) => {
+            frame.render_widget(message.red(), row(settings.save_button.bottom()));
+        }
+        None => {}
+    }
     frame.render_widget(
         "Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル",
         row(y + 5),
@@ -579,11 +589,11 @@ fn render_settings_buttons(settings: &mut crate::app::SettingsState, frame: &mut
         row.y,
         SettingsFocus::Add,
     );
-    settings.save_button = button(" Save ", row.x, row.y + 3, SettingsFocus::Save);
+    settings.save_button = button(" Save ", row.x, row.y + 2, SettingsFocus::Save);
     settings.cancel_button = button(
         " Cancel ",
         settings.save_button.right() + 1,
-        row.y + 3,
+        row.y + 2,
         SettingsFocus::Cancel,
     );
 }

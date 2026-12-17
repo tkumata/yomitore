@@ -1,4 +1,4 @@
-use crate::app::{App, MENU_OPTIONS, ResetChoice, SettingsFocus, ViewMode};
+use crate::app::{App, MENU_OPTIONS, ResetChoice, SettingsError, SettingsFocus, ViewMode};
 use crate::error::AppError;
 use crate::ui;
 use ratatui::{
@@ -211,7 +211,7 @@ fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppActi
             match key.code {
                 KeyCode::Backspace => {
                     input.pop();
-                    app.status_message.clear();
+                    app.settings.error = None;
                 }
                 KeyCode::Char(ch)
                     if crate::category::valid_name_char(ch)
@@ -219,11 +219,12 @@ fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppActi
                 {
                     if focus == NewCategory && input.chars().count() >= crate::category::NAME_LIMIT
                     {
-                        "カテゴリ名は 20 文字までです。".clone_into(&mut app.status_message);
+                        app.settings.error =
+                            Some(SettingsError::Add("カテゴリ名は 20 文字までです。"));
                         return None;
                     }
                     input.push(ch);
-                    app.status_message.clear();
+                    app.settings.error = None;
                 }
                 _ => {}
             }
@@ -673,13 +674,13 @@ mod tests {
         handle_menu_events, handle_mouse_event, handle_normal_mode_events, handle_report_events,
         handle_settings_events, handle_summary_key, ui,
     };
-    use crate::app::SUMMARY_LINE_ENDING;
+    use crate::app::{SUMMARY_LINE_ENDING, SettingsError};
     use ratatui::{
         Terminal,
         backend::{Backend, TestBackend},
         buffer::Buffer,
         crossterm::event::KeyEvent,
-        style::Modifier,
+        style::{Color, Modifier},
         text::Text,
     };
     use ratatui_textarea::TextArea;
@@ -1198,11 +1199,11 @@ mod tests {
         assert!(!terminal.backend().cursor_visible());
         let screen = terminal.backend().buffer();
         assert!(
-            screen[(3, 25)]
+            screen[(3, 24)]
                 .modifier
                 .contains(Modifier::REVERSED | Modifier::UNDERLINED)
         );
-        assert_eq!(screen[(10, 25)].modifier, Modifier::REVERSED);
+        assert_eq!(screen[(10, 24)].modifier, Modifier::REVERSED);
         assert!(matches!(
             handle_settings_events(&mut app, enter),
             Some(AppAction::SaveSettings)
@@ -1243,7 +1244,7 @@ mod tests {
         let click = |column| MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column,
-            row: 25,
+            row: 24,
             modifiers: KeyModifiers::NONE,
         };
 
@@ -1255,6 +1256,30 @@ mod tests {
         assert!(handle_mouse_event(&mut app, click(11)).is_none());
         assert!(app.view_mode == ViewMode::Menu);
         assert_eq!(app.settings.input, "");
+    }
+
+    #[test]
+    fn settings_errors_appear_below_the_button_that_triggered_them() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(120, 45));
+
+        app.settings.draft.selected.clear();
+        crate::save_settings(&mut app);
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        let screen = terminal.backend().buffer();
+        assert_eq!(screen[(3, 38)].symbol(), " ");
+        assert_eq!(screen[(4, 39)].symbol(), "S");
+        assert_eq!(screen[(3, 40)].symbol(), "カ");
+        assert_eq!(screen[(3, 40)].fg, Color::Red);
+
+        app.settings.new_category = crate::category::DEFAULTS[0].to_owned();
+        app.add_category();
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        let screen = terminal.backend().buffer();
+        assert_eq!(screen[(3, 38)].symbol(), "同");
+        assert_eq!(screen[(3, 38)].fg, Color::Red);
+        assert_eq!(screen[(3, 40)].symbol(), " ");
     }
 
     #[test]
@@ -1280,7 +1305,7 @@ mod tests {
         assert_eq!(app.settings.draft.selected, [] as [&str; 0]);
         crate::save_settings(&mut app);
         assert!(app.view_mode == ViewMode::Settings);
-        assert!(app.status_message.contains("1 つ以上"));
+        assert!(matches!(app.settings.error, Some(SettingsError::Save(_))));
         click(&mut app, 61, 8);
         click(&mut app, 39, 7);
         let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
@@ -1332,7 +1357,10 @@ mod tests {
         assert_eq!(app.settings.categories.custom, [] as [&str; 0]);
         app.settings.new_category.clone_from(&name);
         handle_settings_events(&mut app, key(KeyCode::Enter));
-        assert!(app.status_message.contains("同じ名前"));
+        assert_eq!(
+            app.settings.error,
+            Some(SettingsError::Add("同じ名前のカテゴリがあります。"))
+        );
         assert_eq!(app.settings.draft.custom, [name]);
         app.settings.new_category = " 海洋生物 ".into();
         handle_settings_events(&mut app, key(KeyCode::Enter));
@@ -1416,7 +1444,10 @@ mod tests {
         assert_eq!(app.settings.draft.selected, [] as [&str; 0]);
         assert_eq!(app.settings.focus, SettingsFocus::Category(first - 1));
         crate::save_settings(&mut app);
-        assert!(app.status_message.contains("1 つ以上"));
+        assert_eq!(
+            app.settings.error,
+            Some(SettingsError::Save("カテゴリを 1 つ以上選択してください。"))
+        );
         handle_settings_events(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         app.enter_settings_view();
         app.settings.focus = SettingsFocus::Category(0);

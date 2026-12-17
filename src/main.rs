@@ -16,7 +16,7 @@ mod ui;
 
 use crate::{
     api_client::ApiClient,
-    app::{App, SUMMARY_LINE_ENDING},
+    app::{App, SUMMARY_LINE_ENDING, SettingsError},
     error::AppError,
     evaluation::{
         JevEvaluation, Judgment, ParseEvaluationError, parse_improvements, parse_jev_response,
@@ -110,7 +110,7 @@ fn reset_stats(app: &mut App) {
 
 fn save_settings(app: &mut App) {
     if app.settings.draft.selected.is_empty() {
-        "カテゴリを 1 つ以上選択してください。".clone_into(&mut app.status_message);
+        app.settings.error = Some(SettingsError::Save("カテゴリを 1 つ以上選択してください。"));
         return;
     }
     match config::save_settings(&app.settings.input, &app.settings.draft) {
@@ -121,8 +121,9 @@ fn save_settings(app: &mut App) {
             app.status_message = "設定を保存しました。".to_string();
         }
         Err(_) => {
-            app.status_message =
-                "保存できません。config.toml と書き込み権限を確認してください。".to_string();
+            app.settings.error = Some(SettingsError::Save(
+                "保存できません。config.toml と書き込み権限を確認してください。",
+            ));
         }
     }
 }
