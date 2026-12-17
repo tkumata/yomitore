@@ -1144,22 +1144,30 @@ mod tests {
 
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
         assert!(terminal.backend().cursor_visible());
-        assert_eq!(terminal.backend().cursor_position(), (7, 3).into());
-        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "t");
+        assert_eq!(terminal.backend().cursor_position(), (8, 3).into());
+        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "[");
+        assert_eq!(terminal.backend().buffer()[(4, 3)].symbol(), "t");
 
         handle_settings_events(&mut app, key(KeyCode::Char('a')));
         handle_settings_events(&mut app, key(KeyCode::Char('日')));
         handle_settings_events(&mut app, key(KeyCode::Backspace));
         assert_eq!(app.settings.input, "testa");
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().cursor_position(), (8, 3).into());
-        assert_eq!(terminal.backend().buffer()[(7, 3)].symbol(), "a");
+        assert_eq!(terminal.backend().cursor_position(), (9, 3).into());
+        assert_eq!(terminal.backend().buffer()[(8, 3)].symbol(), "a");
 
         app.settings.input = "x".repeat(100);
         handle_settings_events(&mut app, key(KeyCode::Char('z')));
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().buffer()[(95, 3)].symbol(), "z");
-        assert_eq!(terminal.backend().cursor_position(), (96, 3).into());
+        assert_eq!(terminal.backend().buffer()[(94, 3)].symbol(), "z");
+        assert_eq!(terminal.backend().cursor_position(), (95, 3).into());
+        assert_eq!(terminal.backend().buffer()[(96, 3)].symbol(), "]");
+
+        app.settings.input.clear();
+        let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
+        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "[");
+        assert_eq!(terminal.backend().cursor_position(), (4, 3).into());
+        assert_eq!(terminal.backend().buffer()[(96, 3)].symbol(), "]");
     }
 
     #[test]

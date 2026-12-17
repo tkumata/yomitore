@@ -515,16 +515,19 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
         return;
     }
 
+    let row = |y| Rect::new(inner.x, y, inner.width, 1);
+    frame.render_widget("モデル ID".yellow(), row(inner.y));
+    let field = row(inner.y + 1);
+    frame.render_widget("[", field);
+    frame.render_widget(Line::raw("]").right_aligned(), field);
+    let model_row = field.inner(Margin::new(1, 0));
     let model = Line::from(settings.input.as_str());
-    let model_row = Rect::new(inner.x, inner.y + 1, inner.width, 1);
     let width = u16::try_from(model.width()).unwrap_or(u16::MAX);
-    let scroll = width.saturating_sub(inner.width - 1);
+    let scroll = width.saturating_sub(model_row.width - 1);
     frame.render_widget(Paragraph::new(model).scroll((0, scroll)), model_row);
     if settings.focus == SettingsFocus::Model {
         frame.set_cursor_position((model_row.x + (width - scroll), model_row.y));
     }
-    let row = |y| Rect::new(inner.x, y, inner.width, 1);
-    frame.render_widget("モデル ID".yellow(), row(inner.y));
     let hint = format!(
         "空欄で保存すると {} に戻ります。",
         crate::config::DEFAULT_MODEL
