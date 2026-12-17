@@ -497,10 +497,11 @@ fn render_menu_view(app: &App, frame: &mut Frame) {
     }
 }
 
-fn render_settings_view(app: &App, frame: &mut Frame) {
-    let settings = &app.settings;
+fn render_settings_view(app: &mut App, frame: &mut Frame) {
+    let settings = &mut app.settings;
+    settings.category_buttons.clear();
     let block = Block::default()
-        .title("GroqCloud のモデル設定")
+        .title("練習文のカテゴリと GroqCloud のモデル設定")
         .borders(Borders::ALL)
         .padding(Padding::new(2, 2, 1, 1));
     let inner = block.inner(frame.area());
@@ -534,8 +535,33 @@ fn render_settings_view(app: &App, frame: &mut Frame) {
         )
         .yellow(),
         Line::from(app.status_message.as_str()),
+        Line::default(),
+        Line::from("カテゴリ (複数選択可) | 左クリックまたは Space で切り替え").yellow(),
     ];
+    let mut y = inner
+        .y
+        .saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX));
     frame.render_widget(Paragraph::new(lines), inner);
+    for row in crate::category::ALL.chunks(4) {
+        let mut x = inner.x;
+        for &name in row {
+            let mark = if settings.selected.contains(&name) {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            let mut label = Line::from(format!("{mark} {name}"));
+            if settings.focus == SettingsFocus::Category(settings.category_buttons.len()) {
+                label = label.reversed();
+            }
+            let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
+            let button = Rect::new(x, y, width, 1).intersection(inner);
+            settings.category_buttons.push(button);
+            frame.render_widget(label, button);
+            x = x.saturating_add(18);
+        }
+        y = y.saturating_add(1);
+    }
 }
 
 fn settings_buttons(focused: SettingsFocus) -> Line<'static> {

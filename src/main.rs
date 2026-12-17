@@ -1,5 +1,6 @@
 mod api_client;
 mod app;
+mod category;
 mod config;
 mod error;
 mod evaluation;
@@ -47,22 +48,28 @@ async fn main() -> Result<(), AppError> {
         (false, true) => Some("JEV_API_KEY"),
         (false, false) => None,
     };
-    match config::load_model() {
-        Ok(model) => app.settings.model = model,
+    match config::load_settings() {
+        Ok(settings) => {
+            app.settings.model = settings.model;
+            app.settings.categories = settings.categories;
+        }
         Err(_) => {
-            app.status_message = "config.toml を読み込めません。既定モデルを使います。".to_string();
+            app.status_message = "config.toml を読み込めません。既定の設定を使います。".to_string();
         }
     }
     let mut tui = tui::init()?;
     let mut restore_guard = DropGuard::new(false, tui::restore_on_drop);
 
     while !app.should_quit {
-        let report_open = app.view_mode == app::ViewMode::Report;
-        if report_open != *restore_guard {
+        let capture_mouse = matches!(
+            app.view_mode,
+            app::ViewMode::Report | app::ViewMode::Settings
+        );
+        if capture_mouse != *restore_guard {
             // Restore mouse capture even if changing the terminal mode fails partway through.
             *restore_guard = true;
-            tui::set_mouse_capture(report_open)?;
-            *restore_guard = report_open;
+            tui::set_mouse_capture(capture_mouse)?;
+            *restore_guard = capture_mouse;
         }
         tui.draw(|frame| ui::render(&mut app, frame))?;
 
@@ -102,11 +109,16 @@ fn reset_stats(app: &mut App) {
 }
 
 fn save_settings(app: &mut App) {
-    match config::save_model(&app.settings.input) {
+    if app.settings.selected.is_empty() {
+        "カテゴリを 1 つ以上選択してください。".clone_into(&mut app.status_message);
+        return;
+    }
+    match config::save_settings(&app.settings.input, &app.settings.selected) {
         Ok(model) => {
             app.settings.model = model;
+            app.settings.categories.clone_from(&app.settings.selected);
             app.return_from_settings();
-            app.status_message = "GroqCloud のモデルを保存しました。".to_string();
+            app.status_message = "設定を保存しました。".to_string();
         }
         Err(_) => {
             app.status_message =
@@ -120,10 +132,13 @@ async fn generate_text_for_training(app: &mut App) {
         app.apply_generation_error(&"GROQ_API_KEY を設定して再起動してください。");
         return;
     };
-    match client
-        .send_chat_request(&app.settings.model, &app.generate_text_prompt())
-        .await
-    {
+    let Some(prompt) =
+        category::generate_text_prompt(&app.settings.categories, app.character_count)
+    else {
+        app.apply_generation_error(&"設定でカテゴリを選択してください。");
+        return;
+    };
+    match client.send_chat_request(&app.settings.model, &prompt).await {
         Ok(text) => app.apply_generated_text(text),
         Err(error) => app.apply_generation_error(&safe_api_error_message("Groq", &error)),
     }
