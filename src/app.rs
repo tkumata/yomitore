@@ -38,6 +38,8 @@ pub struct SettingsState {
     pub input: String,
     pub categories: Vec<&'static str>,
     pub selected: Vec<&'static str>,
+    pub save_button: Rect,
+    pub cancel_button: Rect,
     pub category_buttons: Vec<Rect>,
     return_mode: ViewMode,
 }
@@ -50,6 +52,8 @@ impl Default for SettingsState {
             input: String::new(),
             categories: category::DEFAULTS.to_vec(),
             selected: Vec::new(),
+            save_button: Rect::default(),
+            cancel_button: Rect::default(),
             category_buttons: Vec::new(),
             return_mode: ViewMode::Menu,
         }

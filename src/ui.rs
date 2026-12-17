@@ -499,6 +499,8 @@ fn render_menu_view(app: &App, frame: &mut Frame) {
 
 fn render_settings_view(app: &mut App, frame: &mut Frame) {
     let settings = &mut app.settings;
+    settings.save_button = Rect::default();
+    settings.cancel_button = Rect::default();
     settings.category_buttons.clear();
     let block = Block::default()
         .title("練習文のカテゴリと GroqCloud のモデル設定")
@@ -524,7 +526,7 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
         Line::from("モデル ID").yellow(),
         Line::default(),
         Line::default(),
-        settings_buttons(settings.focus),
+        settings_buttons(settings, inner),
         Line::from("Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル"),
         Line::from(format!(
             "空欄で保存すると {} に戻ります。",
@@ -564,18 +566,29 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     }
 }
 
-fn settings_buttons(focused: SettingsFocus) -> Line<'static> {
-    let button = |label, focus| {
+fn settings_buttons(settings: &mut crate::app::SettingsState, inner: Rect) -> Line<'static> {
+    let focused = settings.focus;
+    let mut x = inner.x;
+    let y = inner.y.saturating_add(3);
+    let mut button = |label, focus, area: &mut Rect| {
         let mut style = Style::default().add_modifier(Modifier::REVERSED);
         if focused == focus {
             style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         }
-        Span::styled(label, style)
+        let span = Span::styled(label, style);
+        let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
+        *area = Rect::new(x, y, width, 1).intersection(inner);
+        x = x.saturating_add(width).saturating_add(1);
+        span
     };
     Line::from(vec![
-        button(" Save ", SettingsFocus::Save),
+        button(" Save ", SettingsFocus::Save, &mut settings.save_button),
         Span::raw(" "),
-        button(" Cancel ", SettingsFocus::Cancel),
+        button(
+            " Cancel ",
+            SettingsFocus::Cancel,
+            &mut settings.cancel_button,
+        ),
     ])
 }
 

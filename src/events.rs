@@ -59,7 +59,12 @@ fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
     if app.view_mode == ViewMode::Settings {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             let position = Position::new(mouse.column, mouse.row);
-            if let Some(index) = app
+            if app.settings.save_button.contains(position) {
+                return Some(AppAction::SaveSettings);
+            }
+            if app.settings.cancel_button.contains(position) {
+                app.return_from_settings();
+            } else if let Some(index) = app
                 .settings
                 .category_buttons
                 .iter()
@@ -1173,6 +1178,29 @@ mod tests {
         }
         assert!(app.settings.focus == SettingsFocus::Cancel);
         assert!(handle_settings_events(&mut app, enter).is_none());
+        assert!(app.view_mode == ViewMode::Menu);
+        assert_eq!(app.settings.input, "");
+    }
+
+    #[test]
+    fn settings_buttons_respond_to_left_clicks() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(100, 30));
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        let click = |column| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        assert!(handle_mouse_event(&mut app, click(9)).is_none());
+        assert!(matches!(
+            handle_mouse_event(&mut app, click(4)),
+            Some(AppAction::SaveSettings)
+        ));
+        assert!(handle_mouse_event(&mut app, click(11)).is_none());
         assert!(app.view_mode == ViewMode::Menu);
         assert_eq!(app.settings.input, "");
     }
