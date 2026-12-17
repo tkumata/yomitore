@@ -502,6 +502,7 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     settings.save_button = Rect::default();
     settings.cancel_button = Rect::default();
     settings.category_buttons.clear();
+    settings.delete_buttons.clear();
     settings.add_button = Rect::default();
     settings.category_input = Rect::default();
     let block = Block::default()
@@ -534,7 +535,7 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     );
     frame.render_widget(hint, row(inner.y + 2));
     frame.render_widget(
-        "カテゴリ (複数選択可) | 左クリックまたは Space で切り替え".yellow(),
+        "カテゴリ (複数選択可) | クリック/Space で選択切替 | Delete で削除".yellow(),
         row(inner.y + 4),
     );
     let list = Rect::new(inner.x, inner.y + 5, inner.width, inner.height - 12);
@@ -622,6 +623,11 @@ fn render_categories(settings: &mut crate::app::SettingsState, frame: &mut Frame
         let width = u16::try_from(label.width()).unwrap_or(area.width);
         let button = Rect::new(x, y, width, 1).intersection(area);
         settings.category_buttons.push(button);
+        if index >= builtins {
+            let delete = Rect::new(button.right() + 2, y, 6, 1);
+            settings.delete_buttons.push((index, delete));
+            frame.render_widget("[削除]".reversed(), delete);
+        }
         frame.render_widget(label, button);
     }
 }

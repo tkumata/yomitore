@@ -252,7 +252,7 @@ mod tests {
             },
         )
         .unwrap();
-        let saved = load_settings_from_path(&path).unwrap();
+        let mut saved = load_settings_from_path(&path).unwrap();
         assert_eq!(saved.categories.selected, ["歴史", "海洋生物"]);
         assert_eq!(saved.categories.custom, ["海洋生物", "地理"]);
         assert_eq!(saved.model, "custom/model");
@@ -263,7 +263,11 @@ mod tests {
             config.get("other_value").and_then(toml::Value::as_integer),
             Some(42)
         );
-        save_settings_to_path(&path, "  ", &category::Categories::default()).unwrap();
+        assert!(saved.categories.remove_custom(category::ALL.len()));
+        save_settings_to_path(&path, "  ", &saved.categories).unwrap();
+        let categories = load_settings_from_path(&path).unwrap().categories;
+        assert_eq!(categories.custom, ["地理"]);
+        assert_eq!(categories.selected, ["歴史"]);
         assert_eq!(load_settings_from_path(&path).unwrap().model, DEFAULT_MODEL);
         #[cfg(unix)]
         {

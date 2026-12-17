@@ -42,6 +42,15 @@ impl Categories {
             .chain(self.custom.iter().map(String::as_str))
     }
 
+    pub fn remove_custom(&mut self, index: usize) -> bool {
+        if !(ALL.len()..ALL.len() + self.custom.len()).contains(&index) {
+            return false;
+        }
+        let name = self.custom.remove(index - ALL.len());
+        self.selected.retain(|item| *item != name);
+        true
+    }
+
     pub fn register(&mut self, name: &str) -> Result<(), &'static str> {
         if name.is_empty()
             || name.trim() != name

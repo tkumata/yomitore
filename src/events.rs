@@ -55,27 +55,39 @@ fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
     }
 }
 
+fn handle_settings_click(app: &mut App, position: Position) -> Option<AppAction> {
+    if app.settings.save_button.contains(position) {
+        return Some(AppAction::SaveSettings);
+    }
+    if app.settings.cancel_button.contains(position) {
+        app.return_from_settings();
+    } else if app.settings.category_input.contains(position) {
+        app.settings.focus = SettingsFocus::NewCategory;
+    } else if app.settings.add_button.contains(position) {
+        app.add_category();
+    } else if let Some(&(index, _)) = app
+        .settings
+        .delete_buttons
+        .iter()
+        .find(|(_, button)| button.contains(position))
+    {
+        app.delete_category(index);
+    } else if let Some(index) = app
+        .settings
+        .category_buttons
+        .iter()
+        .position(|button| button.contains(position))
+    {
+        app.toggle_category(index);
+    }
+    None
+}
+
 fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
     if app.view_mode == ViewMode::Settings {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             let position = Position::new(mouse.column, mouse.row);
-            if app.settings.save_button.contains(position) {
-                return Some(AppAction::SaveSettings);
-            }
-            if app.settings.cancel_button.contains(position) {
-                app.return_from_settings();
-            } else if app.settings.category_input.contains(position) {
-                app.settings.focus = SettingsFocus::NewCategory;
-            } else if app.settings.add_button.contains(position) {
-                app.add_category();
-            } else if let Some(index) = app
-                .settings
-                .category_buttons
-                .iter()
-                .position(|button| button.contains(position))
-            {
-                app.toggle_category(index);
-            }
+            return handle_settings_click(app, position);
         }
         return None;
     }
@@ -170,6 +182,7 @@ fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppActi
     match key.code {
         KeyCode::Esc => app.return_from_settings(),
         KeyCode::Char(' ') if let Category(index) = focus => app.toggle_category(index),
+        KeyCode::Delete if let Category(index) = focus => app.delete_category(index),
         KeyCode::Enter if focus == Add => app.add_category(),
         KeyCode::Enter if focus == Save => return Some(AppAction::SaveSettings),
         KeyCode::Enter if focus == Cancel => app.return_from_settings(),
@@ -1331,6 +1344,25 @@ mod tests {
     }
 
     #[test]
+    fn delete_buttons_follow_the_display_width_of_each_name() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        app.settings.draft.custom = vec!["海".repeat(20), "海洋生物".into()];
+        let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(49, 9)].symbol(), "[");
+        assert_eq!(terminal.backend().buffer()[(17, 10)].symbol(), "[");
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 49,
+            row: 9,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, click);
+        assert_eq!(app.settings.draft.custom, ["海洋生物"]);
+    }
+
+    #[test]
     fn scrolled_category_click_toggles_the_visible_name() {
         let mut app = App::default();
         app.enter_settings_view();
@@ -1350,10 +1382,47 @@ mod tests {
         handle_mouse_event(&mut app, click);
         let selected = &app.settings.draft.selected;
         assert!(!selected.iter().any(|name| name == "項目1"));
+        assert_eq!(terminal.backend().buffer()[(15, 9)].symbol(), "削");
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                column: 15,
+                ..click
+            },
+        );
+        assert_eq!(app.settings.draft.custom.get(1).unwrap(), "項目2");
+        assert_eq!(app.settings.draft.custom.len(), 27);
         app.settings.focus = SettingsFocus::Category(crate::category::ALL.len());
         terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
         assert_eq!(terminal.backend().buffer()[(11, 9)].symbol(), "0");
         assert_eq!(terminal.backend().buffer()[(4, 9)].symbol(), "x");
+    }
+
+    #[test]
+    fn delete_removes_only_custom_categories_until_cancelled() {
+        let mut app = App::default();
+        app.settings.categories.custom = vec!["海洋生物".into(), "地理".into()];
+        app.settings.categories.selected = app.settings.categories.custom.clone();
+        app.enter_settings_view();
+        let first = crate::category::ALL.len();
+        app.settings.focus = SettingsFocus::Category(first);
+        let delete = KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE);
+        handle_settings_events(&mut app, delete);
+        assert_eq!(app.settings.draft.custom, ["地理"]);
+        assert_eq!(app.settings.draft.selected, ["地理"]);
+        assert_eq!(app.settings.focus, SettingsFocus::Category(first));
+        handle_settings_events(&mut app, delete);
+        assert_eq!(app.settings.draft.custom, [] as [&str; 0]);
+        assert_eq!(app.settings.draft.selected, [] as [&str; 0]);
+        assert_eq!(app.settings.focus, SettingsFocus::Category(first - 1));
+        crate::save_settings(&mut app);
+        assert!(app.status_message.contains("1 つ以上"));
+        handle_settings_events(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.enter_settings_view();
+        app.settings.focus = SettingsFocus::Category(0);
+        handle_settings_events(&mut app, delete);
+        assert_eq!(app.settings.draft.custom, ["海洋生物", "地理"]);
+        assert_eq!(app.settings.draft.selected, ["海洋生物", "地理"]);
     }
 
     #[test]

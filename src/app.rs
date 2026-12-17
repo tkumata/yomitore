@@ -46,6 +46,7 @@ pub struct SettingsState {
     pub save_button: Rect,
     pub cancel_button: Rect,
     pub category_buttons: Vec<Rect>,
+    pub delete_buttons: Vec<(usize, Rect)>,
     return_mode: ViewMode,
 }
 
@@ -63,6 +64,7 @@ impl Default for SettingsState {
             save_button: Rect::default(),
             cancel_button: Rect::default(),
             category_buttons: Vec::new(),
+            delete_buttons: Vec::new(),
             return_mode: ViewMode::Menu,
         }
     }
@@ -223,6 +225,14 @@ impl App {
             selected.push(category);
         }
         self.status_message.clear();
+    }
+
+    pub fn delete_category(&mut self, index: usize) {
+        if self.settings.draft.remove_custom(index) {
+            let last = category::ALL.len() + self.settings.draft.custom.len() - 1;
+            self.settings.focus = SettingsFocus::Category(index.min(last));
+            self.status_message.clear();
+        }
     }
 
     pub fn add_category(&mut self) {
