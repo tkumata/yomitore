@@ -541,8 +541,8 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
         row(inner.y + 4),
     );
     let list = Rect::new(inner.x, inner.y + 5, inner.width, inner.height - 12);
-    render_categories(settings, frame, list);
-    let y = list.bottom();
+    let list_bottom = render_categories(settings, frame, list);
+    let y = list_bottom + 1;
     frame.render_widget("新しいカテゴリ (20 文字まで)".yellow(), row(y));
     settings.category_input = Rect::new(inner.x + 1, y + 1, 40, 1);
     let name = Line::from(settings.new_category.as_str());
@@ -552,24 +552,29 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     }
     frame.render_widget("[                                        ]", row(y + 1));
     frame.render_widget(name, settings.category_input);
-    render_settings_buttons(settings, frame, row(y + 1));
+    render_settings_buttons(settings, frame, row(inner.bottom() - 4));
     match &settings.error {
         Some(SettingsError::Add(message)) => {
-            frame.render_widget(message.red(), row(settings.add_button.bottom()));
+            let mut error_y = settings.add_button.bottom();
+            if error_y == settings.save_button.y {
+                error_y = settings.save_button.bottom();
+            }
+            frame.render_widget(message.red(), row(error_y));
         }
         Some(SettingsError::Save(message)) => {
             frame.render_widget(message.red(), row(settings.save_button.bottom()));
         }
         None => {}
     }
+    let footer = inner.bottom() - 2;
     frame.render_widget(
         "Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル",
-        row(y + 5),
+        row(footer),
     );
     frame.render_widget(
         "保存すると config.toml から旧 API キーを削除します。先に環境変数へ移してください。"
             .yellow(),
-        row(y + 6),
+        row(footer + 1),
     );
 }
 
@@ -586,19 +591,24 @@ fn render_settings_buttons(settings: &mut crate::app::SettingsState, frame: &mut
     settings.add_button = button(
         " 追加 ",
         settings.category_input.right() + 2,
-        row.y,
+        settings.category_input.y,
         SettingsFocus::Add,
     );
-    settings.save_button = button(" Save ", row.x, row.y + 2, SettingsFocus::Save);
+    settings.save_button = button(" Save ", row.x, row.y, SettingsFocus::Save);
     settings.cancel_button = button(
         " Cancel ",
         settings.save_button.right() + 1,
-        row.y + 2,
+        row.y,
         SettingsFocus::Cancel,
     );
 }
 
-fn render_categories(settings: &mut crate::app::SettingsState, frame: &mut Frame, area: Rect) {
+fn render_categories(
+    settings: &mut crate::app::SettingsState,
+    frame: &mut Frame,
+    area: Rect,
+) -> u16 {
+    let mut bottom = area.y;
     let builtins = crate::category::ALL.len();
     let rows = builtins.div_ceil(4);
     let capacity = usize::from(area.height) - rows;
@@ -632,6 +642,7 @@ fn render_categories(settings: &mut crate::app::SettingsState, frame: &mut Frame
         let y = area.y + u16::try_from(row).unwrap_or_default();
         let width = u16::try_from(label.width()).unwrap_or(area.width);
         let button = Rect::new(x, y, width, 1).intersection(area);
+        bottom = button.bottom();
         settings.category_buttons.push(button);
         if index >= builtins {
             let delete = Rect::new(button.right() + 2, y, 6, 1);
@@ -640,6 +651,7 @@ fn render_categories(settings: &mut crate::app::SettingsState, frame: &mut Frame
         }
         frame.render_widget(label, button);
     }
+    bottom
 }
 
 fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: &mut u16, help_content: &str) {
