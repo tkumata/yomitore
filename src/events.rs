@@ -56,6 +56,25 @@ fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
 }
 
 fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
+    if app.view_mode == ViewMode::Settings {
+        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+            let position = Position::new(mouse.column, mouse.row);
+            if app.settings.save_button.contains(position) {
+                return Some(AppAction::SaveSettings);
+            }
+            if app.settings.cancel_button.contains(position) {
+                app.return_from_settings();
+            } else if let Some(index) = app
+                .settings
+                .category_buttons
+                .iter()
+                .position(|button| button.contains(position))
+            {
+                app.toggle_category(index);
+            }
+        }
+        return None;
+    }
     if app.view_mode != ViewMode::Report {
         return None;
     }
@@ -141,11 +160,12 @@ fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> 
 }
 
 fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
-    use SettingsFocus::{Cancel, Model, Save};
+    use SettingsFocus::{Cancel, Category, Model, Save};
 
     let focus = app.settings.focus;
     match key.code {
         KeyCode::Esc => app.return_from_settings(),
+        KeyCode::Char(' ') if let Category(index) = focus => app.toggle_category(index),
         KeyCode::Enter if focus == Save => return Some(AppAction::SaveSettings),
         KeyCode::Enter if focus == Cancel => app.return_from_settings(),
         KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab => {
@@ -153,8 +173,14 @@ fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppActi
                 || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
             app.settings.focus = match (focus, backwards) {
                 (Model, false) | (Cancel, true) => Save,
-                (Save, false) | (Model, true) => Cancel,
-                (Cancel, false) | (Save, true) => Model,
+                (Save, false) | (Category(0), true) => Cancel,
+                (Cancel, false) => Category(0),
+                (Model, true) => Category(crate::category::ALL.len() - 1),
+                (Category(index), true) => Category(index - 1),
+                (Category(index), false) if index + 1 < crate::category::ALL.len() => {
+                    Category(index + 1)
+                }
+                (Category(_), false) | (Save, true) => Model,
             };
         }
         _ => {
@@ -1146,10 +1172,77 @@ mod tests {
         handle_settings_events(&mut app, back_tab);
         assert!(app.settings.focus == SettingsFocus::Model);
         handle_settings_events(&mut app, back_tab);
+        for index in (0..crate::category::ALL.len()).rev() {
+            assert!(app.settings.focus == SettingsFocus::Category(index));
+            handle_settings_events(&mut app, back_tab);
+        }
         assert!(app.settings.focus == SettingsFocus::Cancel);
         assert!(handle_settings_events(&mut app, enter).is_none());
         assert!(app.view_mode == ViewMode::Menu);
         assert_eq!(app.settings.input, "");
+    }
+
+    #[test]
+    fn settings_buttons_respond_to_left_clicks() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(100, 30));
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        let click = |column| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        assert!(handle_mouse_event(&mut app, click(9)).is_none());
+        assert!(matches!(
+            handle_mouse_event(&mut app, click(4)),
+            Some(AppAction::SaveSettings)
+        ));
+        assert!(handle_mouse_event(&mut app, click(11)).is_none());
+        assert!(app.view_mode == ViewMode::Menu);
+        assert_eq!(app.settings.input, "");
+    }
+
+    #[test]
+    fn category_clicks_and_keyboard_edit_only_the_draft() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(120, 45));
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        let click = |app: &mut App, column, row| {
+            handle_mouse_event(
+                app,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column,
+                    row,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+        };
+        assert_eq!(terminal.backend().buffer()[(4, 12)].symbol(), "x");
+        click(&mut app, 3, 12);
+        click(&mut app, 25, 12);
+        assert_eq!(app.settings.selected, [] as [&str; 0]);
+        crate::save_settings(&mut app);
+        assert!(app.view_mode == ViewMode::Settings);
+        assert!(app.status_message.contains("1 つ以上"));
+        click(&mut app, 61, 13);
+        click(&mut app, 39, 12);
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        assert_eq!(terminal.backend().buffer()[(4, 12)].symbol(), " ");
+        assert_eq!(terminal.backend().buffer()[(58, 13)].symbol(), "x");
+        assert_eq!(app.settings.selected, ["天文学", "歴史"]);
+        let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
+        handle_settings_events(&mut app, back_tab);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        handle_settings_events(&mut app, key(KeyCode::Char(' ')));
+        assert_eq!(app.settings.selected, ["歴史"]);
+        handle_settings_events(&mut app, key(KeyCode::Esc));
+        app.enter_settings_view();
+        assert_eq!(app.settings.selected, crate::category::DEFAULTS);
     }
 
     #[test]

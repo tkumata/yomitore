@@ -1,7 +1,7 @@
+use crate::category;
 use crate::{api_client::ApiClient, evaluation::Outcome};
 use crate::{models::TrainingResult, stats::TrainingStats};
 use jiff::civil::Date;
-use rand::RngExt;
 use ratatui::{
     layout::{Position, Rect},
     style::Style,
@@ -29,12 +29,18 @@ pub enum SettingsFocus {
     Model,
     Save,
     Cancel,
+    Category(usize),
 }
 
 pub struct SettingsState {
     pub focus: SettingsFocus,
     pub model: String,
     pub input: String,
+    pub categories: Vec<&'static str>,
+    pub selected: Vec<&'static str>,
+    pub save_button: Rect,
+    pub cancel_button: Rect,
+    pub category_buttons: Vec<Rect>,
     return_mode: ViewMode,
 }
 
@@ -44,6 +50,11 @@ impl Default for SettingsState {
             focus: SettingsFocus::Model,
             model: crate::config::DEFAULT_MODEL.to_owned(),
             input: String::new(),
+            categories: category::DEFAULTS.to_vec(),
+            selected: Vec::new(),
+            save_button: Rect::default(),
+            cancel_button: Rect::default(),
+            category_buttons: Vec::new(),
             return_mode: ViewMode::Menu,
         }
     }
@@ -157,22 +168,6 @@ impl App {
         input
     }
 
-    pub fn generate_text_prompt(&self) -> String {
-        let mut rng = rand::rng();
-
-        let style_prompt = if rng.random_bool(0.7) {
-            "日本の公的文書（省庁や自治体が発行する通知や報告書）の文体で、感情表現や口語表現を避け、形式的かつ客観的な文章を"
-        } else {
-            "日本の新聞記事の本文として、事実関係を中心に客観的かつ簡潔な文体で文章を"
-        };
-
-        format!(
-            "{}{}文字程度で生成してください。",
-            style_prompt, self.character_count
-        )
-        .repeat(2)
-    }
-
     pub fn return_from_aux_view(&mut self) {
         if self.original_text.is_some() || self.generation_error.is_some() {
             self.view_mode = ViewMode::Normal;
@@ -204,7 +199,21 @@ impl App {
         self.settings.return_mode = self.view_mode;
         self.view_mode = ViewMode::Settings;
         self.settings.focus = SettingsFocus::Model;
+        self.settings.selected.clone_from(&self.settings.categories);
         self.settings.input.clone_from(&self.settings.model);
+        self.status_message.clear();
+    }
+
+    pub fn toggle_category(&mut self, index: usize) {
+        let Some(&category) = category::ALL.get(index) else {
+            return;
+        };
+        let selected = &mut self.settings.selected;
+        if let Some(position) = selected.iter().position(|&item| item == category) {
+            selected.remove(position);
+        } else {
+            selected.push(category);
+        }
         self.status_message.clear();
     }
 
@@ -348,20 +357,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn generation_prompt_repeats_the_request_for_each_menu_length() {
-        let mut app = App::default();
-        for count in MENU_OPTIONS {
-            app.character_count = count;
-            let prompt = app.generate_text_prompt();
-            let (first, second) = prompt
-                .split_at_checked(prompt.len() / 2)
-                .expect("the midpoint of the repeated prompt must be a UTF-8 boundary");
-            assert_eq!(first, second);
-            assert!(first.ends_with(&format!("文章を{count}文字程度で生成してください。")));
-        }
-    }
 
     #[test]
     fn returning_from_settings_discards_model_edits() {

@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use crate::{category, error::AppError};
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -21,13 +21,43 @@ fn get_config_path() -> Result<PathBuf, AppError> {
     Ok(config_dir.join("yomitore").join("config.toml"))
 }
 
-pub fn load_model() -> Result<String, AppError> {
-    load_model_from_path(&get_config_path()?)
+pub struct Settings {
+    pub model: String,
+    pub categories: Vec<&'static str>,
 }
 
-fn load_model_from_path(path: &Path) -> Result<String, AppError> {
+pub fn load_settings() -> Result<Settings, AppError> {
+    load_settings_from_path(&get_config_path()?)
+}
+
+fn load_settings_from_path(path: &Path) -> Result<Settings, AppError> {
     let config = read_config(path)?;
-    Ok(configured_model(&config)?.to_owned())
+    Ok(Settings {
+        model: configured_model(&config)?.to_owned(),
+        categories: configured_categories(&config)?,
+    })
+}
+
+fn configured_categories(config: &toml::Table) -> Result<Vec<&'static str>, AppError> {
+    let Some(value) = config.get("categories") else {
+        return Ok(category::DEFAULTS.to_vec());
+    };
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "カテゴリの設定が不正です。",
+        )
+    };
+    let names = value.as_array().ok_or_else(invalid)?;
+    let selected: Vec<_> = category::ALL
+        .iter()
+        .copied()
+        .filter(|name| names.iter().any(|item| item.as_str() == Some(*name)))
+        .collect();
+    if selected.is_empty() || selected.len() != names.len() {
+        return Err(invalid().into());
+    }
+    Ok(selected)
 }
 
 fn configured_model(config: &toml::Table) -> Result<&str, AppError> {
@@ -54,13 +84,21 @@ fn model_name(input: &str) -> Result<&str, AppError> {
     }
 }
 
-pub fn save_model(input: &str) -> Result<String, AppError> {
-    save_model_to_path(&get_config_path()?, input)
+pub fn save_settings(input: &str, categories: &[&str]) -> Result<String, AppError> {
+    save_settings_to_path(&get_config_path()?, input, categories)
 }
 
-fn save_model_to_path(path: &Path, input: &str) -> Result<String, AppError> {
+fn save_settings_to_path(
+    path: &Path,
+    input: &str,
+    categories: &[&str],
+) -> Result<String, AppError> {
     let mut config = read_config(path)?;
     configured_model(&config)?;
+    configured_categories(&config)?;
+    let names = categories.iter().map(|&name| toml::Value::from(name));
+    config.insert("categories".to_owned(), toml::Value::Array(names.collect()));
+    configured_categories(&config)?;
     config.remove("api_key");
     config.remove("jev_api_key");
     let model = model_name(input)?;
@@ -182,15 +220,19 @@ mod tests {
     fn saving_model_removes_legacy_keys_and_preserves_other_settings() {
         let temp = TemporaryDirectory::new().unwrap();
         let path = temp.config_path();
-        assert_eq!(load_model_from_path(&path).unwrap(), DEFAULT_MODEL);
+        let initial = load_settings_from_path(&path).unwrap();
+        assert_eq!(initial.model, DEFAULT_MODEL);
+        assert_eq!(initial.categories, category::DEFAULTS);
         fs::write(
             &path,
             "other_value = 42\napi_key = 'old'\njev_api_key = 'old'\n",
         )
         .unwrap();
-        assert_eq!(load_model_from_path(&path).unwrap(), DEFAULT_MODEL);
-        save_model_to_path(&path, " custom/model ").unwrap();
-        assert_eq!(load_model_from_path(&path).unwrap(), "custom/model");
+        assert_eq!(load_settings_from_path(&path).unwrap().model, DEFAULT_MODEL);
+        save_settings_to_path(&path, " custom/model ", &["歴史", "医学"]).unwrap();
+        let saved = load_settings_from_path(&path).unwrap();
+        assert_eq!(saved.categories, ["歴史", "医学"]);
+        assert_eq!(saved.model, "custom/model");
         let config = read_config(&path).unwrap();
         assert!(!config.contains_key("api_key"));
         assert!(!config.contains_key("jev_api_key"));
@@ -198,8 +240,8 @@ mod tests {
             config.get("other_value").and_then(toml::Value::as_integer),
             Some(42)
         );
-        save_model_to_path(&path, "  ").unwrap();
-        assert_eq!(load_model_from_path(&path).unwrap(), DEFAULT_MODEL);
+        save_settings_to_path(&path, "  ", &category::DEFAULTS).unwrap();
+        assert_eq!(load_settings_from_path(&path).unwrap().model, DEFAULT_MODEL);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -217,11 +259,16 @@ mod tests {
         for original in [
             "api_key = [invalid toml",
             "groq_model = 42",
+            "categories = []",
+            "categories = '歴史'",
+            "categories = ['歴史', '歴史']",
+            "categories = ['未知']",
+            "categories = [42]",
             "groq_model = \"bad\\nmodel\"",
         ] {
             fs::write(&path, original).unwrap();
-            assert!(load_model_from_path(&path).is_err());
-            assert!(save_model_to_path(&path, "custom").is_err());
+            assert!(load_settings_from_path(&path).is_err());
+            assert!(save_settings_to_path(&path, "custom", &category::DEFAULTS).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
     }

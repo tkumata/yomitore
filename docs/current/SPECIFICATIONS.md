@@ -4,9 +4,10 @@
 
 | 仕様 | 実装とテスト |
 | --- | --- |
-| 環境変数からのキー取得、モデルの保存と Unix の権限 | [config.rs](../../src/config.rs) の読み込み・保存テスト |
+| 環境変数からのキー取得、モデルとカテゴリの保存と Unix の権限 | [config.rs](../../src/config.rs) の読み込み・保存テスト |
 | API のモデル、タイムアウト、HTTP 応答と空本文の扱い | [api_client.rs](../../src/api_client.rs) のリクエスト型・定数と応答テスト |
-| 生成文の長さと指示の反復、画面の状態 | [app.rs](../../src/app.rs) の `MENU_OPTIONS`、`generate_text_prompt`、`ViewMode` |
+| 選択内の均等抽選、数式禁止の指示、文字数と指示の反復 | [category.rs](../../src/category.rs) の `generate_text_prompt` とテスト |
+| 文字数の候補と画面の状態 | [app.rs](../../src/app.rs) の `MENU_OPTIONS`、`ViewMode` |
 | Jev の質問、応答の型・値域、採点と判定の境界、Groq の改善点 | [evaluation.rs](../../src/evaluation.rs) の `jev_questions`、`JevEvaluation`、`Judgment` とテスト |
 | 評価失敗時と診断モードの記録抑止、保存の再試行 | [main.rs](../../src/main.rs) の評価処理・テストと [stats_store.rs](../../src/stats_store.rs) の再試行テスト |
 | キーとマウスの操作、入力の折り返し、ダイアログとメニューの表示 | [events.rs](../../src/events.rs) の `AppAction` と入力テスト、[ui.rs](../../src/ui.rs) の描画テスト |
