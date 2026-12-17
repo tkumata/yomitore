@@ -1,4 +1,6 @@
-use crate::app::{App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsFocus, ViewMode};
+use crate::app::{
+    App, MENU_OPTIONS, OVERLAY_MARGIN, ResetChoice, SettingsError, SettingsFocus, ViewMode,
+};
 use crate::evaluation::{FEEDBACK_LABELS, JevEvaluation, Judgment, Outcome, SCORE_LABELS};
 use crate::help;
 use crate::reports;
@@ -502,94 +504,142 @@ fn render_settings_view(app: &mut App, frame: &mut Frame) {
     settings.save_button = Rect::default();
     settings.cancel_button = Rect::default();
     settings.category_buttons.clear();
+    settings.delete_buttons.clear();
+    settings.add_button = Rect::default();
+    settings.category_input = Rect::default();
     let block = Block::default()
         .title("練習文のカテゴリと GroqCloud のモデル設定")
         .borders(Borders::ALL)
         .padding(Padding::new(2, 2, 1, 1));
     let inner = block.inner(frame.area());
     frame.render_widget(block, frame.area());
-    if inner.is_empty() {
+    if inner.height < 15 || inner.width < 72 {
+        frame.render_widget("端末を広げてください。", inner);
         return;
     }
 
+    let row = |y| Rect::new(inner.x, y, inner.width, 1);
+    frame.render_widget("モデル ID".yellow(), row(inner.y));
+    let field = row(inner.y + 1);
+    frame.render_widget("[", field);
+    frame.render_widget(Line::raw("]").right_aligned(), field);
+    let model_row = field.inner(Margin::new(1, 0));
     let model = Line::from(settings.input.as_str());
-    if inner.height > 1 {
-        let row = Rect::new(inner.x, inner.y + 1, inner.width, 1);
-        let width = u16::try_from(model.width()).unwrap_or(u16::MAX);
-        let scroll = width.saturating_sub(inner.width - 1);
-        frame.render_widget(Paragraph::new(model).scroll((0, scroll)), row);
-        if settings.focus == SettingsFocus::Model {
-            frame.set_cursor_position((row.x + (width - scroll), row.y));
-        }
+    let width = u16::try_from(model.width()).unwrap_or(u16::MAX);
+    let scroll = width.saturating_sub(model_row.width - 1);
+    frame.render_widget(Paragraph::new(model).scroll((0, scroll)), model_row);
+    if settings.focus == SettingsFocus::Model {
+        frame.set_cursor_position((model_row.x + (width - scroll), model_row.y));
     }
-    let lines = vec![
-        Line::from("モデル ID").yellow(),
-        Line::default(),
-        Line::default(),
-        settings_buttons(settings, inner),
-        Line::from("Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル"),
-        Line::from(format!(
-            "空欄で保存すると {} に戻ります。",
-            crate::config::DEFAULT_MODEL
-        )),
-        Line::from(
-            "保存すると config.toml から旧 API キーを削除します。先に環境変数へ移してください。",
-        )
-        .yellow(),
-        Line::from(app.status_message.as_str()),
-        Line::default(),
-        Line::from("カテゴリ (複数選択可) | 左クリックまたは Space で切り替え").yellow(),
-    ];
-    let mut y = inner
-        .y
-        .saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX));
-    frame.render_widget(Paragraph::new(lines), inner);
-    for row in crate::category::ALL.chunks(4) {
-        let mut x = inner.x;
-        for &name in row {
-            let mark = if settings.selected.contains(&name) {
-                "[x]"
-            } else {
-                "[ ]"
-            };
-            let mut label = Line::from(format!("{mark} {name}"));
-            if settings.focus == SettingsFocus::Category(settings.category_buttons.len()) {
-                label = label.reversed();
-            }
-            let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
-            let button = Rect::new(x, y, width, 1).intersection(inner);
-            settings.category_buttons.push(button);
-            frame.render_widget(label, button);
-            x = x.saturating_add(18);
-        }
-        y = y.saturating_add(1);
+    let hint = format!(
+        "空欄で保存すると {} に戻ります。",
+        crate::config::DEFAULT_MODEL
+    );
+    frame.render_widget(hint, row(inner.y + 2));
+    frame.render_widget(
+        "カテゴリ (複数選択可) | クリック/Space で選択切替 | Delete で削除".yellow(),
+        row(inner.y + 4),
+    );
+    let list = Rect::new(inner.x, inner.y + 5, inner.width, inner.height - 12);
+    render_categories(settings, frame, list);
+    let y = list.bottom();
+    frame.render_widget("新しいカテゴリ (20 文字まで)".yellow(), row(y));
+    settings.category_input = Rect::new(inner.x + 1, y + 1, 40, 1);
+    let name = Line::from(settings.new_category.as_str());
+    if settings.focus == SettingsFocus::NewCategory {
+        let end = u16::try_from(name.width()).unwrap_or(40).min(40);
+        frame.set_cursor_position((settings.category_input.x + end, y + 1));
     }
+    frame.render_widget("[                                        ]", row(y + 1));
+    frame.render_widget(name, settings.category_input);
+    render_settings_buttons(settings, frame, row(y + 1));
+    match &settings.error {
+        Some(SettingsError::Add(message)) => {
+            frame.render_widget(message.red(), row(settings.add_button.bottom()));
+        }
+        Some(SettingsError::Save(message)) => {
+            frame.render_widget(message.red(), row(settings.save_button.bottom()));
+        }
+        None => {}
+    }
+    frame.render_widget(
+        "Tab/Shift+Tab:移動 | Enter:次へ・実行 | Esc:キャンセル",
+        row(y + 5),
+    );
+    frame.render_widget(
+        "保存すると config.toml から旧 API キーを削除します。先に環境変数へ移してください。"
+            .yellow(),
+        row(y + 6),
+    );
 }
 
-fn settings_buttons(settings: &mut crate::app::SettingsState, inner: Rect) -> Line<'static> {
-    let focused = settings.focus;
-    let mut x = inner.x;
-    let y = inner.y.saturating_add(3);
-    let mut button = |label, focus, area: &mut Rect| {
-        let mut style = Style::default().add_modifier(Modifier::REVERSED);
-        if focused == focus {
-            style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+fn render_settings_buttons(settings: &mut crate::app::SettingsState, frame: &mut Frame, row: Rect) {
+    let mut button = |label: &'static str, x, y, focus| {
+        let mut span = label.reversed();
+        if settings.focus == focus {
+            span = span.bold().underlined();
         }
-        let span = Span::styled(label, style);
-        let width = u16::try_from(span.width()).unwrap_or(u16::MAX);
-        *area = Rect::new(x, y, width, 1).intersection(inner);
-        x = x.saturating_add(width).saturating_add(1);
-        span
+        let area = Rect::new(x, y, u16::try_from(span.width()).unwrap_or(row.width), 1);
+        frame.render_widget(span, area);
+        area
     };
-    Line::from(vec![
-        button(" Save ", SettingsFocus::Save, &mut settings.save_button),
-        Span::raw(" "),
-        button(
-            " Cancel ",
-            SettingsFocus::Cancel,
-            &mut settings.cancel_button,
-        ),
-    ])
+    settings.add_button = button(
+        " 追加 ",
+        settings.category_input.right() + 2,
+        row.y,
+        SettingsFocus::Add,
+    );
+    settings.save_button = button(" Save ", row.x, row.y + 2, SettingsFocus::Save);
+    settings.cancel_button = button(
+        " Cancel ",
+        settings.save_button.right() + 1,
+        row.y + 2,
+        SettingsFocus::Cancel,
+    );
+}
+
+fn render_categories(settings: &mut crate::app::SettingsState, frame: &mut Frame, area: Rect) {
+    let builtins = crate::category::ALL.len();
+    let rows = builtins.div_ceil(4);
+    let capacity = usize::from(area.height) - rows;
+    let target = match settings.focus {
+        SettingsFocus::Category(index) => (index + 1).saturating_sub(builtins),
+        _ => settings.draft.custom.len(),
+    };
+    let skip = target.saturating_sub(capacity);
+    for (index, name) in settings.draft.names().enumerate() {
+        let (column, row) = if index < builtins {
+            (index % 4, index / 4)
+        } else if index < builtins + skip {
+            settings.category_buttons.push(Rect::default());
+            continue;
+        } else {
+            (0, rows + index - builtins - skip)
+        };
+        if row >= usize::from(area.height) {
+            break;
+        }
+        let mark = if settings.draft.selected.iter().any(|item| item == name) {
+            "[x]"
+        } else {
+            "[ ]"
+        };
+        let mut label = Line::from(format!("{mark} {name}"));
+        if settings.focus == SettingsFocus::Category(index) {
+            label = label.reversed();
+        }
+        let x = area.x + u16::try_from(column * 18).unwrap_or_default();
+        let y = area.y + u16::try_from(row).unwrap_or_default();
+        let width = u16::try_from(label.width()).unwrap_or(area.width);
+        let button = Rect::new(x, y, width, 1).intersection(area);
+        settings.category_buttons.push(button);
+        if index >= builtins {
+            let delete = Rect::new(button.right() + 2, y, 6, 1);
+            settings.delete_buttons.push((index, delete));
+            frame.render_widget("[削除]".reversed(), delete);
+        }
+        frame.render_widget(label, button);
+    }
 }
 
 fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: &mut u16, help_content: &str) {

@@ -23,7 +23,7 @@ fn get_config_path() -> Result<PathBuf, AppError> {
 
 pub struct Settings {
     pub model: String,
-    pub categories: Vec<&'static str>,
+    pub categories: category::Categories,
 }
 
 pub fn load_settings() -> Result<Settings, AppError> {
@@ -38,26 +38,34 @@ fn load_settings_from_path(path: &Path) -> Result<Settings, AppError> {
     })
 }
 
-fn configured_categories(config: &toml::Table) -> Result<Vec<&'static str>, AppError> {
-    let Some(value) = config.get("categories") else {
-        return Ok(category::DEFAULTS.to_vec());
-    };
+fn configured_categories(config: &toml::Table) -> Result<category::Categories, AppError> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "カテゴリの設定が不正です。",
         )
     };
-    let names = value.as_array().ok_or_else(invalid)?;
-    let selected: Vec<_> = category::ALL
-        .iter()
-        .copied()
-        .filter(|name| names.iter().any(|item| item.as_str() == Some(*name)))
-        .collect();
-    if selected.is_empty() || selected.len() != names.len() {
-        return Err(invalid().into());
+    let mut categories = category::Categories::default();
+    if let Some(custom) = config.get("custom_categories") {
+        for item in custom.as_array().ok_or_else(invalid)? {
+            categories
+                .register(item.as_str().ok_or_else(invalid)?)
+                .map_err(|_| invalid())?;
+        }
     }
-    Ok(selected)
+    if let Some(value) = config.get("categories") {
+        let names = value.as_array().ok_or_else(invalid)?;
+        let selected: Vec<_> = categories
+            .names()
+            .filter(|name| names.iter().any(|item| item.as_str() == Some(*name)))
+            .map(str::to_owned)
+            .collect();
+        if selected.is_empty() || selected.len() != names.len() {
+            return Err(invalid().into());
+        }
+        categories.selected = selected;
+    }
+    Ok(categories)
 }
 
 fn configured_model(config: &toml::Table) -> Result<&str, AppError> {
@@ -84,20 +92,26 @@ fn model_name(input: &str) -> Result<&str, AppError> {
     }
 }
 
-pub fn save_settings(input: &str, categories: &[&str]) -> Result<String, AppError> {
+pub fn save_settings(input: &str, categories: &category::Categories) -> Result<String, AppError> {
     save_settings_to_path(&get_config_path()?, input, categories)
 }
 
 fn save_settings_to_path(
     path: &Path,
     input: &str,
-    categories: &[&str],
+    categories: &category::Categories,
 ) -> Result<String, AppError> {
     let mut config = read_config(path)?;
     configured_model(&config)?;
     configured_categories(&config)?;
-    let names = categories.iter().map(|&name| toml::Value::from(name));
-    config.insert("categories".to_owned(), toml::Value::Array(names.collect()));
+    config.insert(
+        "categories".to_owned(),
+        toml::Value::from(categories.selected.clone()),
+    );
+    config.insert(
+        "custom_categories".to_owned(),
+        toml::Value::from(categories.custom.clone()),
+    );
     configured_categories(&config)?;
     config.remove("api_key");
     config.remove("jev_api_key");
@@ -222,16 +236,25 @@ mod tests {
         let path = temp.config_path();
         let initial = load_settings_from_path(&path).unwrap();
         assert_eq!(initial.model, DEFAULT_MODEL);
-        assert_eq!(initial.categories, category::DEFAULTS);
+        assert_eq!(initial.categories.selected, category::DEFAULTS);
         fs::write(
             &path,
             "other_value = 42\napi_key = 'old'\njev_api_key = 'old'\n",
         )
         .unwrap();
         assert_eq!(load_settings_from_path(&path).unwrap().model, DEFAULT_MODEL);
-        save_settings_to_path(&path, " custom/model ", &["歴史", "医学"]).unwrap();
-        let saved = load_settings_from_path(&path).unwrap();
-        assert_eq!(saved.categories, ["歴史", "医学"]);
+        save_settings_to_path(
+            &path,
+            " custom/model ",
+            &category::Categories {
+                custom: vec!["海洋生物".into(), "地理".into()],
+                selected: vec!["歴史".into(), "海洋生物".into()],
+            },
+        )
+        .unwrap();
+        let mut saved = load_settings_from_path(&path).unwrap();
+        assert_eq!(saved.categories.selected, ["歴史", "海洋生物"]);
+        assert_eq!(saved.categories.custom, ["海洋生物", "地理"]);
         assert_eq!(saved.model, "custom/model");
         let config = read_config(&path).unwrap();
         assert!(!config.contains_key("api_key"));
@@ -240,7 +263,11 @@ mod tests {
             config.get("other_value").and_then(toml::Value::as_integer),
             Some(42)
         );
-        save_settings_to_path(&path, "  ", &category::DEFAULTS).unwrap();
+        assert!(saved.categories.remove_custom(category::ALL.len()));
+        save_settings_to_path(&path, "  ", &saved.categories).unwrap();
+        let categories = load_settings_from_path(&path).unwrap().categories;
+        assert_eq!(categories.custom, ["地理"]);
+        assert_eq!(categories.selected, ["歴史"]);
         assert_eq!(load_settings_from_path(&path).unwrap().model, DEFAULT_MODEL);
         #[cfg(unix)]
         {
@@ -264,11 +291,21 @@ mod tests {
             "categories = ['歴史', '歴史']",
             "categories = ['未知']",
             "categories = [42]",
+            "custom_categories = [42]",
+            "custom_categories = ['a\u{2028}b']",
+            "custom_categories = ['a\u{2029}b']",
+            "custom_categories = ['歴史']",
+            "custom_categories = ['地理', '地理']",
+            "custom_categories = ['  ']",
+            "custom_categories = ['123456789012345678901']",
+            r#"custom_categories = ["a\nb"]"#,
             "groq_model = \"bad\\nmodel\"",
         ] {
             fs::write(&path, original).unwrap();
             assert!(load_settings_from_path(&path).is_err());
-            assert!(save_settings_to_path(&path, "custom", &category::DEFAULTS).is_err());
+            assert!(
+                save_settings_to_path(&path, "custom", &category::Categories::default()).is_err()
+            );
             assert_eq!(fs::read_to_string(&path).unwrap(), original);
         }
     }

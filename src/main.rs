@@ -16,7 +16,7 @@ mod ui;
 
 use crate::{
     api_client::ApiClient,
-    app::{App, SUMMARY_LINE_ENDING},
+    app::{App, SUMMARY_LINE_ENDING, SettingsError},
     error::AppError,
     evaluation::{
         JevEvaluation, Judgment, ParseEvaluationError, parse_improvements, parse_jev_response,
@@ -109,20 +109,21 @@ fn reset_stats(app: &mut App) {
 }
 
 fn save_settings(app: &mut App) {
-    if app.settings.selected.is_empty() {
-        "カテゴリを 1 つ以上選択してください。".clone_into(&mut app.status_message);
+    if app.settings.draft.selected.is_empty() {
+        app.settings.error = Some(SettingsError::Save("カテゴリを 1 つ以上選択してください。"));
         return;
     }
-    match config::save_settings(&app.settings.input, &app.settings.selected) {
+    match config::save_settings(&app.settings.input, &app.settings.draft) {
         Ok(model) => {
             app.settings.model = model;
-            app.settings.categories.clone_from(&app.settings.selected);
+            app.settings.categories.clone_from(&app.settings.draft);
             app.return_from_settings();
             app.status_message = "設定を保存しました。".to_string();
         }
         Err(_) => {
-            app.status_message =
-                "保存できません。config.toml と書き込み権限を確認してください。".to_string();
+            app.settings.error = Some(SettingsError::Save(
+                "保存できません。config.toml と書き込み権限を確認してください。",
+            ));
         }
     }
 }
@@ -133,7 +134,7 @@ async fn generate_text_for_training(app: &mut App) {
         return;
     };
     let Some(prompt) =
-        category::generate_text_prompt(&app.settings.categories, app.character_count)
+        category::generate_text_prompt(&app.settings.categories.selected, app.character_count)
     else {
         app.apply_generation_error(&"設定でカテゴリを選択してください。");
         return;

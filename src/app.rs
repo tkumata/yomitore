@@ -24,37 +24,55 @@ pub enum ResetChoice {
     No,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SettingsFocus {
     Model,
     Save,
     Cancel,
     Category(usize),
+    NewCategory,
+    Add,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SettingsError {
+    Add(&'static str),
+    Save(&'static str),
 }
 
 pub struct SettingsState {
+    pub error: Option<SettingsError>,
     pub focus: SettingsFocus,
     pub model: String,
     pub input: String,
-    pub categories: Vec<&'static str>,
-    pub selected: Vec<&'static str>,
+    pub categories: category::Categories,
+    pub draft: category::Categories,
+    pub new_category: String,
+    pub category_input: Rect,
+    pub add_button: Rect,
     pub save_button: Rect,
     pub cancel_button: Rect,
     pub category_buttons: Vec<Rect>,
+    pub delete_buttons: Vec<(usize, Rect)>,
     return_mode: ViewMode,
 }
 
 impl Default for SettingsState {
     fn default() -> Self {
         Self {
+            error: None,
             focus: SettingsFocus::Model,
             model: crate::config::DEFAULT_MODEL.to_owned(),
             input: String::new(),
-            categories: category::DEFAULTS.to_vec(),
-            selected: Vec::new(),
+            categories: category::Categories::default(),
+            draft: category::Categories::default(),
+            new_category: String::new(),
+            category_input: Rect::default(),
+            add_button: Rect::default(),
             save_button: Rect::default(),
             cancel_button: Rect::default(),
             category_buttons: Vec::new(),
+            delete_buttons: Vec::new(),
             return_mode: ViewMode::Menu,
         }
     }
@@ -199,25 +217,48 @@ impl App {
         self.settings.return_mode = self.view_mode;
         self.view_mode = ViewMode::Settings;
         self.settings.focus = SettingsFocus::Model;
-        self.settings.selected.clone_from(&self.settings.categories);
+        self.settings.draft.clone_from(&self.settings.categories);
         self.settings.input.clone_from(&self.settings.model);
-        self.status_message.clear();
+        self.settings.error = None;
     }
 
     pub fn toggle_category(&mut self, index: usize) {
-        let Some(&category) = category::ALL.get(index) else {
+        let Some(category) = self.settings.draft.names().nth(index).map(str::to_owned) else {
             return;
         };
-        let selected = &mut self.settings.selected;
-        if let Some(position) = selected.iter().position(|&item| item == category) {
+        let selected = &mut self.settings.draft.selected;
+        if let Some(position) = selected.iter().position(|item| *item == category) {
             selected.remove(position);
         } else {
             selected.push(category);
         }
-        self.status_message.clear();
+        self.settings.error = None;
+    }
+
+    pub fn delete_category(&mut self, index: usize) {
+        if self.settings.draft.remove_custom(index) {
+            let last = category::ALL.len() + self.settings.draft.custom.len() - 1;
+            self.settings.focus = SettingsFocus::Category(index.min(last));
+            self.settings.error = None;
+        }
+    }
+
+    pub fn add_category(&mut self) {
+        let settings = &mut self.settings;
+        let name = settings.new_category.trim();
+        if let Err(message) = settings.draft.register(name) {
+            settings.error = Some(SettingsError::Add(message));
+            settings.focus = SettingsFocus::NewCategory;
+            return;
+        }
+        settings.draft.selected.push(name.to_owned());
+        settings.new_category.clear();
+        settings.focus = SettingsFocus::Add;
+        settings.error = None;
     }
 
     pub fn return_from_settings(&mut self) {
+        self.settings.new_category.clear();
         self.settings.input.clear();
         self.view_mode = self.settings.return_mode;
         self.status_message = if self.view_mode == ViewMode::Normal {

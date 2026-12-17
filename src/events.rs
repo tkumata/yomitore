@@ -1,4 +1,4 @@
-use crate::app::{App, MENU_OPTIONS, ResetChoice, SettingsFocus, ViewMode};
+use crate::app::{App, MENU_OPTIONS, ResetChoice, SettingsError, SettingsFocus, ViewMode};
 use crate::error::AppError;
 use crate::ui;
 use ratatui::{
@@ -55,23 +55,39 @@ fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
     }
 }
 
+fn handle_settings_click(app: &mut App, position: Position) -> Option<AppAction> {
+    if app.settings.save_button.contains(position) {
+        return Some(AppAction::SaveSettings);
+    }
+    if app.settings.cancel_button.contains(position) {
+        app.return_from_settings();
+    } else if app.settings.category_input.contains(position) {
+        app.settings.focus = SettingsFocus::NewCategory;
+    } else if app.settings.add_button.contains(position) {
+        app.add_category();
+    } else if let Some(&(index, _)) = app
+        .settings
+        .delete_buttons
+        .iter()
+        .find(|(_, button)| button.contains(position))
+    {
+        app.delete_category(index);
+    } else if let Some(index) = app
+        .settings
+        .category_buttons
+        .iter()
+        .position(|button| button.contains(position))
+    {
+        app.toggle_category(index);
+    }
+    None
+}
+
 fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
     if app.view_mode == ViewMode::Settings {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
             let position = Position::new(mouse.column, mouse.row);
-            if app.settings.save_button.contains(position) {
-                return Some(AppAction::SaveSettings);
-            }
-            if app.settings.cancel_button.contains(position) {
-                app.return_from_settings();
-            } else if let Some(index) = app
-                .settings
-                .category_buttons
-                .iter()
-                .position(|button| button.contains(position))
-            {
-                app.toggle_category(index);
-            }
+            return handle_settings_click(app, position);
         }
         return None;
     }
@@ -160,40 +176,55 @@ fn handle_menu_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> 
 }
 
 fn handle_settings_events(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
-    use SettingsFocus::{Cancel, Category, Model, Save};
+    use SettingsFocus::{Add, Cancel, Category, Model, NewCategory, Save};
 
     let focus = app.settings.focus;
     match key.code {
         KeyCode::Esc => app.return_from_settings(),
         KeyCode::Char(' ') if let Category(index) = focus => app.toggle_category(index),
+        KeyCode::Delete if let Category(index) = focus => app.delete_category(index),
+        KeyCode::Enter if focus == Add => app.add_category(),
         KeyCode::Enter if focus == Save => return Some(AppAction::SaveSettings),
         KeyCode::Enter if focus == Cancel => app.return_from_settings(),
         KeyCode::Enter | KeyCode::Tab | KeyCode::BackTab => {
             let backwards = key.code == KeyCode::BackTab
                 || (key.code == KeyCode::Tab && key.modifiers.contains(KeyModifiers::SHIFT));
+            let last = crate::category::ALL.len() + app.settings.draft.custom.len() - 1;
             app.settings.focus = match (focus, backwards) {
-                (Model, false) | (Cancel, true) => Save,
-                (Save, false) | (Category(0), true) => Cancel,
-                (Cancel, false) => Category(0),
-                (Model, true) => Category(crate::category::ALL.len() - 1),
+                (Model, false) => Category(0),
+                (Category(index), false) if index < last => Category(index + 1),
+                (Category(_), false) | (Add, true) => NewCategory,
+                (NewCategory, false) | (Save, true) => Add,
+                (Add, false) | (Cancel, true) => Save,
+                (Save, false) | (Model, true) => Cancel,
+                (Cancel, false) | (Category(0), true) => Model,
                 (Category(index), true) => Category(index - 1),
-                (Category(index), false) if index + 1 < crate::category::ALL.len() => {
-                    Category(index + 1)
-                }
-                (Category(_), false) | (Save, true) => Model,
+                (NewCategory, true) => Category(last),
             };
         }
         _ => {
-            if focus != Model {
-                return None;
-            }
-            let input = &mut app.settings.input;
+            let input = match focus {
+                Model => &mut app.settings.input,
+                NewCategory => &mut app.settings.new_category,
+                _ => return None,
+            };
             match key.code {
                 KeyCode::Backspace => {
                     input.pop();
+                    app.settings.error = None;
                 }
-                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(ch)
+                    if crate::category::valid_name_char(ch)
+                        && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    if focus == NewCategory && input.chars().count() >= crate::category::NAME_LIMIT
+                    {
+                        app.settings.error =
+                            Some(SettingsError::Add("カテゴリ名は 20 文字までです。"));
+                        return None;
+                    }
                     input.push(ch);
+                    app.settings.error = None;
                 }
                 _ => {}
             }
@@ -643,13 +674,13 @@ mod tests {
         handle_menu_events, handle_mouse_event, handle_normal_mode_events, handle_report_events,
         handle_settings_events, handle_summary_key, ui,
     };
-    use crate::app::SUMMARY_LINE_ENDING;
+    use crate::app::{SUMMARY_LINE_ENDING, SettingsError};
     use ratatui::{
         Terminal,
         backend::{Backend, TestBackend},
         buffer::Buffer,
         crossterm::event::KeyEvent,
-        style::Modifier,
+        style::{Color, Modifier},
         text::Text,
     };
     use ratatui_textarea::TextArea;
@@ -1127,56 +1158,78 @@ mod tests {
 
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
         assert!(terminal.backend().cursor_visible());
-        assert_eq!(terminal.backend().cursor_position(), (7, 3).into());
-        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "t");
+        assert_eq!(terminal.backend().cursor_position(), (8, 3).into());
+        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "[");
+        assert_eq!(terminal.backend().buffer()[(4, 3)].symbol(), "t");
 
         handle_settings_events(&mut app, key(KeyCode::Char('a')));
         handle_settings_events(&mut app, key(KeyCode::Char('日')));
         handle_settings_events(&mut app, key(KeyCode::Backspace));
         assert_eq!(app.settings.input, "testa");
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().cursor_position(), (8, 3).into());
-        assert_eq!(terminal.backend().buffer()[(7, 3)].symbol(), "a");
+        assert_eq!(terminal.backend().cursor_position(), (9, 3).into());
+        assert_eq!(terminal.backend().buffer()[(8, 3)].symbol(), "a");
 
         app.settings.input = "x".repeat(100);
         handle_settings_events(&mut app, key(KeyCode::Char('z')));
         let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().buffer()[(95, 3)].symbol(), "z");
-        assert_eq!(terminal.backend().cursor_position(), (96, 3).into());
+        assert_eq!(terminal.backend().buffer()[(94, 3)].symbol(), "z");
+        assert_eq!(terminal.backend().cursor_position(), (95, 3).into());
+        assert_eq!(terminal.backend().buffer()[(96, 3)].symbol(), "]");
+
+        app.settings.input.clear();
+        let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
+        assert_eq!(terminal.backend().buffer()[(3, 3)].symbol(), "[");
+        assert_eq!(terminal.backend().cursor_position(), (4, 3).into());
+        assert_eq!(terminal.backend().buffer()[(96, 3)].symbol(), "]");
     }
 
     #[test]
-    fn settings_form_routes_save_and_cancel() {
+    fn settings_form_routes_save() {
         let mut app = App::default();
         app.enter_settings_view();
-        let Ok(mut terminal) = Terminal::new(TestBackend::new(100, 30));
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let enter = key(KeyCode::Enter);
         handle_settings_events(&mut app, key(KeyCode::Char('a')));
-        handle_settings_events(&mut app, key(KeyCode::Tab));
-        let Ok(_) = terminal.draw(|frame| crate::ui::render(&mut app, frame));
+        for _ in 0..crate::category::ALL.len() + 3 {
+            handle_settings_events(&mut app, key(KeyCode::Tab));
+        }
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
         assert!(!terminal.backend().cursor_visible());
         let screen = terminal.backend().buffer();
         assert!(
-            screen[(3, 5)]
+            screen[(3, 24)]
                 .modifier
                 .contains(Modifier::REVERSED | Modifier::UNDERLINED)
         );
-        assert_eq!(screen[(10, 5)].modifier, Modifier::REVERSED);
+        assert_eq!(screen[(10, 24)].modifier, Modifier::REVERSED);
         assert!(matches!(
             handle_settings_events(&mut app, enter),
             Some(AppAction::SaveSettings)
         ));
+    }
 
+    #[test]
+    fn settings_reverse_navigation_reaches_cancel() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        app.settings.focus = SettingsFocus::Save;
+        app.settings.input.push('a');
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
         handle_settings_events(&mut app, back_tab);
-        assert!(app.settings.focus == SettingsFocus::Model);
+        assert_eq!(app.settings.focus, SettingsFocus::Add);
+        handle_settings_events(&mut app, back_tab);
+        assert_eq!(app.settings.focus, SettingsFocus::NewCategory);
         handle_settings_events(&mut app, back_tab);
         for index in (0..crate::category::ALL.len()).rev() {
-            assert!(app.settings.focus == SettingsFocus::Category(index));
+            assert_eq!(app.settings.focus, SettingsFocus::Category(index));
             handle_settings_events(&mut app, back_tab);
         }
-        assert!(app.settings.focus == SettingsFocus::Cancel);
+        assert_eq!(app.settings.focus, SettingsFocus::Model);
+        handle_settings_events(&mut app, back_tab);
+        assert_eq!(app.settings.focus, SettingsFocus::Cancel);
         assert!(handle_settings_events(&mut app, enter).is_none());
         assert!(app.view_mode == ViewMode::Menu);
         assert_eq!(app.settings.input, "");
@@ -1191,7 +1244,7 @@ mod tests {
         let click = |column| MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column,
-            row: 5,
+            row: 24,
             modifiers: KeyModifiers::NONE,
         };
 
@@ -1203,6 +1256,30 @@ mod tests {
         assert!(handle_mouse_event(&mut app, click(11)).is_none());
         assert!(app.view_mode == ViewMode::Menu);
         assert_eq!(app.settings.input, "");
+    }
+
+    #[test]
+    fn settings_errors_appear_below_the_button_that_triggered_them() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(120, 45));
+
+        app.settings.draft.selected.clear();
+        crate::save_settings(&mut app);
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        let screen = terminal.backend().buffer();
+        assert_eq!(screen[(3, 38)].symbol(), " ");
+        assert_eq!(screen[(4, 39)].symbol(), "S");
+        assert_eq!(screen[(3, 40)].symbol(), "カ");
+        assert_eq!(screen[(3, 40)].fg, Color::Red);
+
+        app.settings.new_category = crate::category::DEFAULTS[0].to_owned();
+        app.add_category();
+        let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
+        let screen = terminal.backend().buffer();
+        assert_eq!(screen[(3, 38)].symbol(), "同");
+        assert_eq!(screen[(3, 38)].fg, Color::Red);
+        assert_eq!(screen[(3, 40)].symbol(), " ");
     }
 
     #[test]
@@ -1222,27 +1299,161 @@ mod tests {
                 },
             );
         };
-        assert_eq!(terminal.backend().buffer()[(4, 12)].symbol(), "x");
-        click(&mut app, 3, 12);
-        click(&mut app, 25, 12);
-        assert_eq!(app.settings.selected, [] as [&str; 0]);
+        assert_eq!(terminal.backend().buffer()[(4, 7)].symbol(), "x");
+        click(&mut app, 3, 7);
+        click(&mut app, 25, 7);
+        assert_eq!(app.settings.draft.selected, [] as [&str; 0]);
         crate::save_settings(&mut app);
         assert!(app.view_mode == ViewMode::Settings);
-        assert!(app.status_message.contains("1 つ以上"));
-        click(&mut app, 61, 13);
-        click(&mut app, 39, 12);
+        assert!(matches!(app.settings.error, Some(SettingsError::Save(_))));
+        click(&mut app, 61, 8);
+        click(&mut app, 39, 7);
         let Ok(_) = terminal.draw(|frame| ui::render(&mut app, frame));
-        assert_eq!(terminal.backend().buffer()[(4, 12)].symbol(), " ");
-        assert_eq!(terminal.backend().buffer()[(58, 13)].symbol(), "x");
-        assert_eq!(app.settings.selected, ["天文学", "歴史"]);
+        assert_eq!(terminal.backend().buffer()[(4, 7)].symbol(), " ");
+        assert_eq!(terminal.backend().buffer()[(58, 8)].symbol(), "x");
+        assert_eq!(app.settings.draft.selected, ["天文学", "歴史"]);
         let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT);
-        handle_settings_events(&mut app, back_tab);
+        for _ in 0..5 {
+            handle_settings_events(&mut app, back_tab);
+        }
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         handle_settings_events(&mut app, key(KeyCode::Char(' ')));
-        assert_eq!(app.settings.selected, ["歴史"]);
+        assert_eq!(app.settings.draft.selected, ["歴史"]);
         handle_settings_events(&mut app, key(KeyCode::Esc));
         app.enter_settings_view();
-        assert_eq!(app.settings.selected, crate::category::DEFAULTS);
+        assert_eq!(app.settings.draft.selected, crate::category::DEFAULTS);
+    }
+
+    #[test]
+    fn custom_category_input_and_add_button_edit_only_the_draft() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        let click = |column| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row: 37,
+            modifiers: KeyModifiers::NONE,
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        handle_mouse_event(&mut app, click(4));
+        let input = format!("\n\r\u{2028}\u{2029}{}", "海".repeat(21));
+        for ch in input.chars() {
+            handle_settings_events(&mut app, key(KeyCode::Char(ch)));
+        }
+        let name = "海".repeat(20);
+        assert_eq!(app.settings.new_category, name);
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        let screen = terminal.backend().buffer();
+        assert_eq!(screen[(42, 37)].symbol(), "海");
+        assert_eq!(screen[(44, 37)].symbol(), "]");
+        assert_eq!(screen[(47, 37)].symbol(), "追");
+        assert_eq!(screen[(46, 37)].modifier, Modifier::REVERSED);
+        assert_eq!(screen[(51, 37)].modifier, Modifier::REVERSED);
+        handle_mouse_event(&mut app, click(47));
+        assert_eq!(app.settings.new_category, "");
+        assert!(app.settings.draft.selected.contains(&name));
+        assert_eq!(app.settings.categories.custom, [] as [&str; 0]);
+        app.settings.new_category.clone_from(&name);
+        handle_settings_events(&mut app, key(KeyCode::Enter));
+        assert_eq!(
+            app.settings.error,
+            Some(SettingsError::Add("同じ名前のカテゴリがあります。"))
+        );
+        assert_eq!(app.settings.draft.custom, [name]);
+        app.settings.new_category = " 海洋生物 ".into();
+        handle_settings_events(&mut app, key(KeyCode::Enter));
+        handle_settings_events(&mut app, key(KeyCode::Enter));
+        assert_eq!(app.settings.draft.custom.last().unwrap(), "海洋生物");
+        handle_settings_events(&mut app, key(KeyCode::Esc));
+        app.enter_settings_view();
+        assert_eq!(app.settings.draft.custom, [] as [&str; 0]);
+    }
+
+    #[test]
+    fn delete_buttons_follow_the_display_width_of_each_name() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        app.settings.draft.custom = vec!["海".repeat(20), "海洋生物".into()];
+        let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(49, 9)].symbol(), "[");
+        assert_eq!(terminal.backend().buffer()[(17, 10)].symbol(), "[");
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 49,
+            row: 9,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, click);
+        assert_eq!(app.settings.draft.custom, ["海洋生物"]);
+    }
+
+    #[test]
+    fn scrolled_category_click_toggles_the_visible_name() {
+        let mut app = App::default();
+        app.enter_settings_view();
+        for index in 0..28 {
+            app.settings.new_category = format!("項目{index}");
+            app.add_category();
+        }
+        let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(11, 9)].symbol(), "1");
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: 9,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, click);
+        let selected = &app.settings.draft.selected;
+        assert!(!selected.iter().any(|name| name == "項目1"));
+        assert_eq!(terminal.backend().buffer()[(15, 9)].symbol(), "削");
+        handle_mouse_event(
+            &mut app,
+            MouseEvent {
+                column: 15,
+                ..click
+            },
+        );
+        assert_eq!(app.settings.draft.custom.get(1).unwrap(), "項目2");
+        assert_eq!(app.settings.draft.custom.len(), 27);
+        app.settings.focus = SettingsFocus::Category(crate::category::ALL.len());
+        terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(11, 9)].symbol(), "0");
+        assert_eq!(terminal.backend().buffer()[(4, 9)].symbol(), "x");
+    }
+
+    #[test]
+    fn delete_removes_only_custom_categories_until_cancelled() {
+        let mut app = App::default();
+        app.settings.categories.custom = vec!["海洋生物".into(), "地理".into()];
+        app.settings.categories.selected = app.settings.categories.custom.clone();
+        app.enter_settings_view();
+        let first = crate::category::ALL.len();
+        app.settings.focus = SettingsFocus::Category(first);
+        let delete = KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE);
+        handle_settings_events(&mut app, delete);
+        assert_eq!(app.settings.draft.custom, ["地理"]);
+        assert_eq!(app.settings.draft.selected, ["地理"]);
+        assert_eq!(app.settings.focus, SettingsFocus::Category(first));
+        handle_settings_events(&mut app, delete);
+        assert_eq!(app.settings.draft.custom, [] as [&str; 0]);
+        assert_eq!(app.settings.draft.selected, [] as [&str; 0]);
+        assert_eq!(app.settings.focus, SettingsFocus::Category(first - 1));
+        crate::save_settings(&mut app);
+        assert_eq!(
+            app.settings.error,
+            Some(SettingsError::Save("カテゴリを 1 つ以上選択してください。"))
+        );
+        handle_settings_events(&mut app, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.enter_settings_view();
+        app.settings.focus = SettingsFocus::Category(0);
+        handle_settings_events(&mut app, delete);
+        assert_eq!(app.settings.draft.custom, ["海洋生物", "地理"]);
+        assert_eq!(app.settings.draft.selected, ["海洋生物", "地理"]);
     }
 
     #[test]
