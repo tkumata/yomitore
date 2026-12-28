@@ -291,10 +291,13 @@ mod tests {
 
     #[test]
     fn diagnosis_shows_completed_evaluation_without_producing_scores_to_save() {
-        let Ok(jev_result) = parse_jev_response(&evaluation::tests::response()) else {
+        let Ok(mut jev_result) = parse_jev_response(&evaluation::tests::response()) else {
             unreachable!("invalid Jev response fixture");
         };
         let improvements = ["改善1".into(), "改善2".into(), "改善3".into()];
+        jev_result.explicit_information = 4.0;
+        jev_result.relationships = 3.0;
+        jev_result.critical_error = 0.50;
         for diagnosis_mode in [false, true] {
             let mut app = App {
                 diagnosis_mode,
@@ -303,11 +306,31 @@ mod tests {
             };
             let scores = finish_evaluation(&mut app, jev_result.clone(), improvements.clone());
             assert!(app.show_evaluation_overlay);
-            assert!(app.evaluation_text.to_string().contains("総合得点"));
+            let display = app.evaluation_text.to_string();
+            assert!(display.contains("総合得点: 76点"));
+            assert!(display.contains("要確認"));
+            assert!(display.contains("項目点の合計: 93点"));
+            assert!(display.contains("確率による調整: -17点"));
             assert_eq!(
                 scores.map(|result| result.character_count),
                 (!diagnosis_mode).then_some(1440)
             );
+        }
+    }
+
+    #[test]
+    fn review_probability_stays_inside_the_displayed_thresholds() {
+        let Ok(mut scores) = parse_jev_response(&evaluation::tests::response()) else {
+            unreachable!("invalid Jev response fixture");
+        };
+        for (probability, expected) in [
+            (0.30_f64.next_up(), "30%超"),
+            (0.70_f64.next_down(), "70%未満"),
+        ] {
+            scores.critical_error = probability;
+            let mut app = App::default();
+            finish_evaluation(&mut app, scores.clone(), Default::default());
+            assert!(app.evaluation_text.to_string().contains(expected));
         }
     }
 

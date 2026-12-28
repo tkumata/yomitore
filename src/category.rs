@@ -72,11 +72,17 @@ pub fn generate_text_prompt(categories: &[String], count: u16) -> Option<String>
     let instruction = match category {
         MUNICIPAL => "自治体が発行する通知や報告書の文体で、形式的かつ客観的な".to_owned(),
         NEWS => "日本の新聞記事の本文として、事実関係を中心に客観的かつ簡潔な".to_owned(),
-        topic => format!("{topic}の具体的なテーマを一つ選び、身近な例を交えて初学者向けに解説する"),
+        topic => format!("{topic}の具体的なテーマを一つ選び、初学者にもわかる言葉で解説する"),
     };
-    Some(format!(
-        "数式は使わず、言葉で説明してください。{instruction}文章を{count}文字程度で生成してください。"
-    ).repeat(2))
+    let prompt = format!(
+        "{instruction}文章を数式は使わずに書いてください。\
+         {count}文字は目安です。文字数よりも正確さと意味の通る自然な日本語を優先してください。\
+         確立した事実だけを扱い、出来事、固有名詞、数値、引用を捏造しないでください。\
+         無理な比喩や水増しを避け、説明が完結したら短くても構いません。\
+         出力前に下書きを読み直し、意味が通らない表現、事実誤認、論理の矛盾を修正してください。\
+         確かでない記述は省き、修正後の本文だけを出力してください。"
+    );
+    Some(prompt.repeat(2))
 }
 
 #[cfg(test)]
@@ -99,7 +105,11 @@ mod tests {
                     .split_at_checked(prompt.len() / 2)
                     .expect("the midpoint of the repeated prompt must be a UTF-8 boundary");
                 assert_eq!(first, second);
-                assert!(first.ends_with(&format!("文章を{count}文字程度で生成してください。")));
+                assert!(first.contains(&format!("{count}文字は目安")));
+                assert!(first.contains("確立した事実"));
+                assert!(first.contains("無理な比喩や水増しを避け"));
+                assert!(first.contains("意味が通らない表現、事実誤認、論理の矛盾を修正"));
+                assert!(first.contains("修正後の本文だけを出力"));
             }
         }
         let prompt = generate_text_prompt(&["歴史", "医学"].map(str::to_owned), 400).unwrap();
