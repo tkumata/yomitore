@@ -18,6 +18,14 @@
 | ヘルプのビルド時変換、埋め込み、表示 | [build.rs](../../build.rs)、[help.rs](../../src/help.rs)、[ui.rs](../../src/ui.rs) のヘルプ描画テスト |
 | 最低対応 Rust バージョン、依存関係、整形、リント、依存検査 | [Cargo.toml](../../Cargo.toml)、[Cargo.lock](../../Cargo.lock)、[clippy.toml](../../clippy.toml)、[deny.toml](../../deny.toml)、[Makefile](../../Makefile)、[Check ワークフロー](../../.github/workflows/check.yml) |
 
+## 出題前の検査
+
+文字数より意味と事実の正確さを優先する。
+生成後に同じ Groq モデルで本文を 1 回検査する。
+JSON の `coherent` と `accurate` が両方とも `true` の場合だけ出題する。
+不合格、応答形式の異常、通信失敗の場合は本文を表示しない。
+利用者は `n` キーで再生成できる。
+
 ## マウス操作
 
 全画面でマウス入力を受け付ける。操作ラベルに重ねると色を反転する。
