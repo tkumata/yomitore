@@ -86,34 +86,104 @@ fn handle_settings_click(app: &mut App, position: Position) -> Option<AppAction>
 }
 
 fn handle_mouse_event(app: &mut App, mouse: MouseEvent) -> Option<AppAction> {
-    if app.view_mode == ViewMode::Settings {
-        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            let position = Position::new(mouse.column, mouse.row);
-            return handle_settings_click(app, position);
-        }
-        return None;
-    }
-    if app.view_mode != ViewMode::Report {
-        return None;
-    }
-    if let Some(scroll) = app.help_scroll.as_mut().or_else(|| {
-        app.feedback_history
-            .as_mut()
-            .map(|history| &mut history.scroll)
-    }) {
-        match mouse.kind {
-            MouseEventKind::ScrollDown => *scroll = scroll.saturating_add(1),
-            MouseEventKind::ScrollUp => *scroll = scroll.saturating_sub(1),
-            _ => {}
-        }
-        return None;
-    }
-    if mouse.kind != MouseEventKind::Down(MouseButton::Left) {
-        return None;
-    }
-
-    let area = Rect::new(0, 0, app.terminal_width, app.terminal_height);
     let position = Position::new(mouse.column, mouse.row);
+    app.mouse.pointer = Some(position);
+    match mouse.kind {
+        MouseEventKind::ScrollDown => return scroll_mouse(app, mouse, KeyCode::Down),
+        MouseEventKind::ScrollUp => return scroll_mouse(app, mouse, KeyCode::Up),
+        MouseEventKind::Down(MouseButton::Left) => {}
+        _ => return None,
+    }
+    if let Some(&(_, shortcut)) = app
+        .mouse
+        .shortcuts
+        .iter()
+        .find(|(rect, _)| rect.contains(position))
+    {
+        app.mouse.shortcuts.clear();
+        return activate_shortcut(app, shortcut);
+    }
+    if app.help_scroll.is_some() || app.feedback_history.is_some() || app.missing_keys.is_some() {
+        return None;
+    }
+    match app.view_mode {
+        ViewMode::Settings => handle_settings_click(app, position),
+        ViewMode::Report => handle_report_click(app, position),
+        _ => None,
+    }
+}
+
+fn activate_shortcut(app: &mut App, shortcut: ui::Shortcut) -> Option<AppAction> {
+    let key = match shortcut {
+        ui::Shortcut::Menu(index) => {
+            app.selected_menu_item = index;
+            let code = if index == MENU_OPTIONS.len() {
+                KeyCode::Char(' ')
+            } else {
+                KeyCode::Enter
+            };
+            event::KeyEvent::new(code, KeyModifiers::NONE)
+        }
+        ui::Shortcut::Key(code) => {
+            if app.view_mode == ViewMode::Editing && matches!(code, KeyCode::Char(_)) {
+                app.stop_editing();
+            }
+            event::KeyEvent::new(code, KeyModifiers::NONE)
+        }
+        ui::Shortcut::ControlS => event::KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+    };
+    handle_key_event(app, key)
+}
+
+fn scroll_mouse(app: &mut App, mouse: MouseEvent, code: KeyCode) -> Option<AppAction> {
+    let mut modifiers = KeyModifiers::NONE;
+    if app.help_scroll.is_none() && app.feedback_history.is_none() {
+        match app.view_mode {
+            ViewMode::Report => {
+                let [daily, weekly] = app.mouse.report_panels;
+                let position = Position::new(mouse.column, mouse.row);
+                if weekly.contains(position) {
+                    modifiers.insert(KeyModifiers::SHIFT);
+                } else if !daily.contains(position) {
+                    return None;
+                }
+            }
+            ViewMode::Normal if app.show_evaluation_overlay => {
+                modifiers.insert(KeyModifiers::SHIFT);
+            }
+            ViewMode::Editing => {
+                return handle_normal_mode_events(
+                    app,
+                    event::KeyEvent::new(code, KeyModifiers::NONE),
+                );
+            }
+            ViewMode::Normal => {}
+            ViewMode::Settings => {
+                scroll_categories(&mut app.settings, code);
+                return None;
+            }
+            ViewMode::Menu => return None,
+        }
+    }
+    handle_key_event(app, event::KeyEvent::new(code, modifiers))
+}
+
+fn scroll_categories(settings: &mut crate::app::SettingsState, code: KeyCode) {
+    let visible = &settings.delete_buttons;
+    let (Some(&(first, _)), Some(&(last, _))) = (visible.first(), visible.last()) else {
+        return;
+    };
+    // The focused custom category determines the last visible row.
+    let builtins = crate::category::ALL.len();
+    if code == KeyCode::Up && first > builtins {
+        settings.focus = SettingsFocus::Category(last - 1);
+    } else if code == KeyCode::Down && last + 1 < builtins + settings.draft.custom.len() {
+        settings.focus = SettingsFocus::Category(last + 1);
+    }
+}
+
+fn handle_report_click(app: &mut App, position: Position) -> Option<AppAction> {
+    let area = Rect::new(0, 0, app.terminal_width, app.terminal_height);
     if app.report_reset_choice.is_some() {
         let (yes, no) = ui::report_reset_dialog_buttons(area);
         if yes.contains(position) {
@@ -687,6 +757,137 @@ mod tests {
     };
     use ratatui_textarea::TextArea;
 
+    fn click_label(
+        app: &mut App,
+        terminal: &mut Terminal<TestBackend>,
+        label: &str,
+    ) -> Option<AppAction> {
+        let frame = terminal.draw(|frame| ui::render(app, frame)).unwrap();
+        let buffer = frame.buffer;
+        let text = label.replace(' ', "");
+        let position = buffer
+            .area
+            .positions()
+            .find(|position| {
+                let symbols = (position.x..buffer.area.right())
+                    .map(|x| buffer[(x, position.y)].symbol())
+                    .flat_map(str::chars)
+                    .filter(|ch| *ch != ' ');
+                buffer[*position].symbol() != " "
+                    && symbols.take(text.chars().count()).eq(text.chars())
+            })
+            .unwrap_or_else(|| panic!("missing label: {label}"));
+        let mut mouse = MouseEvent {
+            column: position.x,
+            row: position.y,
+            kind: MouseEventKind::Moved,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(app, mouse);
+        let hovered = terminal.draw(|frame| ui::render(app, frame)).unwrap();
+        assert!(
+            hovered.buffer[position]
+                .modifier
+                .contains(Modifier::REVERSED),
+            "{label}"
+        );
+        handle_mouse_event(
+            app,
+            MouseEvent {
+                column: 0,
+                row: 0,
+                ..mouse
+            },
+        );
+        let left = terminal.draw(|frame| ui::render(app, frame)).unwrap();
+        assert!(!left.buffer[position].modifier.contains(Modifier::REVERSED));
+        mouse.kind = MouseEventKind::Down(MouseButton::Left);
+        let action = handle_mouse_event(app, mouse);
+        terminal.draw(|frame| ui::render(app, frame)).unwrap();
+        action
+    }
+
+    #[test]
+    fn mouse_menu_and_dialog_labels_follow_the_rendered_cells() {
+        let mut app = App::default();
+        for (width, height) in [(120, 45), (147, 50)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            let mut click = |app: &mut App, label: &str| click_label(app, &mut terminal, label);
+            for count in crate::app::MENU_OPTIONS {
+                let action = click(&mut app, &format!("{count} 文字"));
+                assert!(matches!(action, Some(AppAction::StartTraining)));
+                assert_eq!(app.character_count, count);
+            }
+            let before = app.diagnosis_mode;
+            click(&mut app, "診断モード");
+            assert_ne!(app.diagnosis_mode, before);
+            click(&mut app, "s:設定");
+            assert!(app.view_mode == ViewMode::Settings);
+            app.return_from_settings();
+            click(&mut app, "h:ヘルプ");
+            assert_eq!(app.help_scroll, Some(0));
+            handle_mouse_event(
+                &mut app,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: width - 7,
+                    row: height - 2,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+            assert!(!app.should_quit);
+            click(&mut app, "h:閉じる");
+            assert!(app.help_scroll.is_none());
+            click(&mut app, "r:レポート");
+            assert!(app.view_mode == ViewMode::Report);
+            click(&mut app, "h:ヘルプ");
+            click(&mut app, "h:閉じる");
+            click(&mut app, "r:閉じる");
+            assert!(app.view_mode == ViewMode::Menu);
+            app.missing_keys = Some("GROQ_API_KEY");
+            click(&mut app, "Enter / Esc");
+            assert!(app.missing_keys.is_none());
+            click(&mut app, "q:終了");
+            assert!(app.should_quit);
+            app.should_quit = false;
+        }
+    }
+
+    #[test]
+    fn mouse_training_respects_submission_and_overlay_state() {
+        let mut app = App::default();
+        let mut terminal = Terminal::new(TestBackend::new(120, 45)).unwrap();
+        let mut click = |app: &mut App, label: &str| click_label(app, &mut terminal, label);
+        app.begin_training_generation(false);
+        app.apply_generated_text("原文".into());
+        click(&mut app, "i:入力");
+        assert!(app.view_mode == ViewMode::Editing);
+        assert!(click(&mut app, "Ctrl+S:送信").is_none());
+        click(&mut app, "Esc:戻る");
+        assert!(app.view_mode == ViewMode::Normal);
+        click(&mut app, "i:入力");
+        app.summary_input.insert_str("要約");
+        assert!(matches!(
+            click(&mut app, "Ctrl+S:送信"),
+            Some(AppAction::Evaluate)
+        ));
+        app.fail_evaluation_format();
+        click(&mut app, "e:閉じる");
+        assert!(!app.show_evaluation_overlay);
+        click(&mut app, "e:結果");
+        assert!(app.show_evaluation_overlay);
+        assert!(matches!(
+            click(&mut app, "n:次の問題"),
+            Some(AppAction::NextTraining)
+        ));
+        app.begin_training_generation(true);
+        app.apply_generation_error(&"test");
+        assert!(matches!(
+            click(&mut app, "n:再試行"),
+            Some(AppAction::NextTraining)
+        ));
+    }
+
     fn feedback_report(now: jiff::Timestamp) -> App {
         use crate::evaluation::{self, Judgment, Outcome};
         use crate::models::{
@@ -785,6 +986,8 @@ mod tests {
         assert_eq!(app.report_scroll, initial);
         handle_mouse_event(&mut app, empty);
         assert!(draw(&mut app).contains("この日の記録はありません"));
+        click_label(&mut app, &mut terminal, "Esc:閉じる");
+        assert!(app.feedback_history.is_none());
     }
 
     #[test]
@@ -808,6 +1011,26 @@ mod tests {
         assert_eq!(app.evaluation_overlay_scroll, 2);
         assert!(app.show_evaluation_overlay);
         assert!(matches!(app.view_mode, ViewMode::Normal));
+    }
+
+    #[test]
+    fn report_wheel_follows_the_rendered_panel_boundary() {
+        let mut app = App::default();
+        app.enter_report_view();
+        let mut terminal = Terminal::new(TestBackend::new(147, 45)).unwrap();
+        let frame = terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+        assert_eq!(frame.buffer[(88, 8)].symbol(), "┌");
+        let wheel = |column, row| MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        handle_mouse_event(&mut app, wheel(88, 8));
+        assert_eq!(app.weekly_report_scroll, 1);
+        handle_mouse_event(&mut app, wheel(87, 8));
+        handle_mouse_event(&mut app, wheel(87, 0));
+        assert_eq!(app.report_scroll, 1);
     }
 
     #[test]
@@ -1458,6 +1681,14 @@ mod tests {
             row: 11,
             modifiers: KeyModifiers::NONE,
         };
+        for (kind, expected) in [
+            (MouseEventKind::ScrollUp, "0"),
+            (MouseEventKind::ScrollDown, "1"),
+        ] {
+            handle_mouse_event(&mut app, MouseEvent { kind, ..click });
+            terminal.draw(|frame| ui::render(&mut app, frame)).unwrap();
+            assert_eq!(terminal.backend().buffer()[(11, 11)].symbol(), expected);
+        }
         handle_mouse_event(&mut app, click);
         let selected = &app.settings.draft.selected;
         assert!(!selected.iter().any(|name| name == "項目1"));

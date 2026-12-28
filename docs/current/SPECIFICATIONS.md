@@ -18,6 +18,14 @@
 | ヘルプのビルド時変換、埋め込み、表示 | [build.rs](../../build.rs)、[help.rs](../../src/help.rs)、[ui.rs](../../src/ui.rs) のヘルプ描画テスト |
 | 最低対応 Rust バージョン、依存関係、整形、リント、依存検査 | [Cargo.toml](../../Cargo.toml)、[Cargo.lock](../../Cargo.lock)、[clippy.toml](../../clippy.toml)、[deny.toml](../../deny.toml)、[Makefile](../../Makefile)、[Check ワークフロー](../../.github/workflows/check.yml) |
 
+## マウス操作
+
+全画面でマウス入力を受け付ける。操作ラベルに重ねると色を反転する。
+左クリックで操作を実行する。文字数をクリックすると練習を開始する。
+ダイアログの表示中は背後の操作を受け付けない。
+レポートは `r:閉じる`、ヘルプは `h:閉じる` で閉じる。
+ホイールの対象は [操作説明](../HELP.md) に示す。
+
 ## 設定画面
 
 モデル ID の入力欄を左クリックすると、その欄にフォーカスが移る。

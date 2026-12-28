@@ -191,7 +191,10 @@ fn render_evaluation_summary(
     lines
 }
 
+pub const REPORT_TITLE: &str = "レポート (r:閉じる)";
+
 pub struct ReportState<'a> {
+    pub panels: &'a mut [Rect; 2],
     pub cells: &'a mut Vec<(Position, Date)>,
     pub daily: &'a mut u16,
     pub weekly: &'a mut u16,
@@ -205,8 +208,9 @@ pub fn render_unified_report(
     character_count: Option<u16>,
 ) -> [Rect; MENU_OPTIONS.len()] {
     view.cells.clear();
+    *view.panels = [Rect::ZERO; 2];
     let now = Timestamp::now();
-    let block = Block::default().title("レポート (r: 閉じる)");
+    let block = Block::default().title(REPORT_TITLE);
 
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -239,6 +243,7 @@ pub fn render_unified_report(
         return buttons;
     };
 
+    *view.panels = [*monthly_area, *weekly_area];
     render_daily_section(frame, *monthly_area, stats, now, view);
     render_weekly_section(frame, *weekly_area, stats, now, view.weekly);
     buttons
@@ -647,6 +652,7 @@ mod tests {
                 frame.area(),
                 &stats,
                 &mut ReportState {
+                    panels: &mut [Rect::ZERO; 2],
                     cells: &mut Vec::new(),
                     daily: scroll,
                     weekly,
