@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const SCORE_LABELS: [&str; 3] = ["明示情報", "全体の意味", "関係・推論"];
+const REVIEW_THRESHOLD: f64 = 0.30;
+const CRITICAL_THRESHOLD: f64 = 0.70;
 const POINTS_PER_LEVEL: [f64; 3] = [8.75, 8.75, 7.5];
 pub const FEEDBACK_LABELS: [&str; 3] = [
     "確認できた理解",
@@ -31,9 +33,9 @@ pub enum Judgment {
 
 impl Judgment {
     pub fn from_scores(total: u8, critical_error: f64) -> Self {
-        if critical_error >= 0.70 {
+        if critical_error >= CRITICAL_THRESHOLD {
             Self::CriticalError
-        } else if critical_error > 0.30 {
+        } else if critical_error > REVIEW_THRESHOLD {
             Self::Review
         } else {
             match total {
@@ -96,12 +98,44 @@ impl JevEvaluation {
         ]
     }
 
+    pub fn weighted_scores(&self) -> impl Iterator<Item = (f64, f64)> {
+        self.scores()
+            .into_iter()
+            .zip(POINTS_PER_LEVEL)
+            .map(|(score, points)| (score * points, 4.0 * points))
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the rounded cap ranges from 59 to 79 points"
+    )]
+    pub fn total_score(&self) -> u8 {
+        let subtotal = self.subtotal();
+        let probability = self.critical_error;
+        if probability <= REVIEW_THRESHOLD {
+            return subtotal;
+        }
+
+        // Interpolate the cap between 40% (79), 60% (73), 70% (69) and 90% (62).
+        let cap = if probability <= 0.40 {
+            79.0
+        } else if probability <= 0.60 {
+            79.0 - (probability - 0.40) * 30.0
+        } else if probability < CRITICAL_THRESHOLD {
+            73.0 - (probability - 0.60) * 40.0
+        } else {
+            69.0 - (probability - CRITICAL_THRESHOLD) * 35.0
+        };
+        subtotal.min(cap.round() as u8)
+    }
+
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
         reason = "validated scores and weights bound the rounded total to 0..=100"
     )]
-    pub fn total_score(&self) -> u8 {
+    pub fn subtotal(&self) -> u8 {
         // Add the smaller weights first and round each multiply-add only once.
         let total = self
             .scores()
@@ -449,6 +483,35 @@ pub(crate) mod tests {
             (0.70_f64.next_up(), Outcome::Fail),
         ] {
             assert_eq!(Judgment::from_scores(100, probability).outcome(), outcome);
+        }
+    }
+
+    #[test]
+    fn critical_error_caps_the_rounded_subtotal_without_raising_low_scores() {
+        let mut evaluation = JevEvaluation {
+            relationships: 3.0,
+            ..uniform_evaluation(4.0)
+        };
+        assert_eq!(evaluation.subtotal(), 93);
+        for (probability, expected) in [
+            (0.10, 93),
+            (0.30, 93),
+            (0.30_f64.next_up(), 79),
+            (0.40, 79),
+            (0.50, 76),
+            (0.60, 73),
+            (0.65, 71),
+            (0.70, 69),
+            (0.90, 62),
+            (1.0, 59),
+        ] {
+            evaluation.critical_error = probability;
+            assert_eq!(evaluation.total_score(), expected, "{probability}");
+            let low = JevEvaluation {
+                critical_error: probability,
+                ..uniform_evaluation(2.0)
+            };
+            assert_eq!(low.total_score(), 50);
         }
     }
 

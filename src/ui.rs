@@ -327,6 +327,15 @@ pub fn format_evaluation_display(
     } else {
         Color::White
     };
+    let mut probability = format!("{:.2}%", parsed.critical_error * 100.0);
+    if judgment == Judgment::Review {
+        // Keep rounding from placing a review on the wrong side of a threshold.
+        match probability.as_str() {
+            "30.00%" => probability = "30%超".into(),
+            "70.00%" => probability = "70%未満".into(),
+            _ => {}
+        }
+    }
     let mut text = Text::from(vec![
         Line::from(vec![
             Span::raw("- 総合得点: "),
@@ -337,14 +346,17 @@ pub fn format_evaluation_display(
         Line::raw(format!("- 評価: {}", judgment.label())),
         Line::from(vec![
             Span::raw("- 重大な読み違いの確率: "),
-            Span::styled(
-                parsed.critical_error.to_string(),
-                Style::new().fg(probability_color),
-            ),
+            Span::styled(probability, Style::new().fg(probability_color)),
         ]),
     ]);
-    for (label, score) in SCORE_LABELS.into_iter().zip(parsed.scores()) {
-        text.push_line(format!("- {label}: {score:.2} / 4"));
+    for (label, (score, maximum)) in SCORE_LABELS.into_iter().zip(parsed.weighted_scores()) {
+        text.push_line(format!("- {label}: {score:.2} / {maximum}"));
+    }
+    let subtotal = parsed.subtotal();
+    if total_score < subtotal {
+        let deduction = subtotal - total_score;
+        text.push_line(format!("- 項目点の合計: {subtotal}点"));
+        text.push_line(format!("- 重大な読み違いの確率による調整: -{deduction}点"));
     }
     for (label, improvement) in FEEDBACK_LABELS.into_iter().zip(improvements) {
         text.push_line(Line::default());
@@ -972,10 +984,15 @@ mod tests {
             (81, Color::Green, 0.30, "良好・合格", Color::Green),
             (100, Color::Green, 0.30, "優秀・合格", Color::Green),
         ] {
+            let level = f64::from(total) / 25.0;
+            scores.explicit_information = level;
+            scores.overall_meaning = level;
+            scores.relationships = level;
             scores.critical_error = probability;
             let judgment = Judgment::from_scores(total, probability);
             let display = format_evaluation_display(&scores, total, judgment, &improvements);
             let plain = display.to_string();
+            assert!(!plain.contains("確率による調整"));
             assert!(plain.contains("\n\n- 読み違い・確認できなかった点:"));
             assert!(plain.contains("\n\n- 原文の根拠・読み返す箇所:"));
             app.finish_evaluation(display, judgment.outcome());
@@ -1001,7 +1018,7 @@ mod tests {
             for (value, x, y, color) in [
                 (score.as_str(), score_x, inner.y, score_color),
                 (
-                    &probability.to_string(),
+                    &format!("{:.2}%", probability * 100.0),
                     probability_x,
                     inner.y + 3,
                     probability_color,
