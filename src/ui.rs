@@ -4,6 +4,7 @@ use crate::app::{
 use crate::evaluation::{FEEDBACK_LABELS, JevEvaluation, Judgment, Outcome, SCORE_LABELS};
 use crate::help;
 use crate::reports;
+use ratatui::crossterm::event::KeyCode;
 use ratatui::{
     buffer::CellWidth,
     prelude::*,
@@ -29,7 +30,100 @@ const RESET_BUTTON_LABEL: &str = " 成績をリセットする ";
 const RESET_YES_LABEL: &str = " Yes ";
 const RESET_NO_LABEL: &str = " No ";
 
+const HELP_TITLE: &str = "ヘルプ (↑/↓ or j/k:スクロール | h:閉じる)";
+const EVALUATION_TITLE: &str =
+    " 読解結果 (e:閉じる | Shift+↑/↓ or Shift+j/k:スクロール | n:次の問題) ";
+
+#[derive(Clone, Copy)]
+pub enum Shortcut {
+    Menu(usize),
+    Key(KeyCode),
+    ControlS,
+}
+
+#[derive(Default)]
+pub struct MouseTargets {
+    pub pointer: Option<Position>,
+    pub shortcuts: Vec<(Rect, Shortcut)>,
+    pub report_panels: [Rect; 2],
+}
+
+fn cells(text: &str) -> u16 {
+    u16::try_from(Line::raw(text).width()).unwrap_or(u16::MAX)
+}
+
+impl MouseTargets {
+    fn label(&mut self, row: Rect, text: &str, label: &str, action: Shortcut) {
+        if let Some((prefix, _)) = text.split_once(label) {
+            let x = row.x.saturating_add(cells(prefix));
+            let target = Rect::new(x, row.y, cells(label), 1).intersection(row);
+            if !target.is_empty() {
+                self.shortcuts.push((target, action));
+            }
+        }
+    }
+
+    fn dialog(&mut self, area: Rect, title: &str, label: &str, code: KeyCode) {
+        self.shortcuts.clear();
+        // Block titles round the left margin down when the remaining width is odd.
+        let x = area.x + area.width.saturating_sub(cells(title)) / 2;
+        let row = Rect::new(x, area.y, cells(title), 1).intersection(area);
+        self.label(row, title, label, Shortcut::Key(code));
+    }
+}
+
+fn highlight_hover(app: &App, frame: &mut Frame, pointer: Position) {
+    let area = frame.area();
+    let mut highlight = |rect: Rect| {
+        if rect.contains(pointer) {
+            let buffer = frame.buffer_mut();
+            let style = if buffer[pointer].modifier.contains(Modifier::REVERSED) {
+                Style::new().not_reversed()
+            } else {
+                Style::new().reversed()
+            };
+            buffer.set_style(rect, style);
+        }
+    };
+    for &(rect, _) in &app.mouse.shortcuts {
+        highlight(rect);
+    }
+    if app.help_scroll.is_some() || app.feedback_history.is_some() {
+        return;
+    }
+    match app.view_mode {
+        ViewMode::Settings => {
+            let settings = &app.settings;
+            for &rect in &settings.category_buttons {
+                highlight(rect);
+            }
+            for &(_, rect) in &settings.delete_buttons {
+                highlight(rect);
+            }
+            highlight(settings.save_button);
+            highlight(settings.cancel_button);
+            highlight(settings.add_button);
+        }
+        ViewMode::Report if app.report_reset_choice.is_some() => {
+            let (yes, no) = report_reset_dialog_buttons(area);
+            highlight(yes);
+            highlight(no);
+        }
+        ViewMode::Report => {
+            highlight(report_reset_button(area));
+            for rect in app.report_character_buttons {
+                highlight(rect);
+            }
+            for &(position, _) in &app.heatmap_cells {
+                highlight(Rect::new(position.x, position.y, 1, 1));
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn render(app: &mut App, frame: &mut Frame) {
+    app.mouse.shortcuts.clear();
     app.update_terminal_size(frame.area().width, frame.area().height);
 
     match app.view_mode {
@@ -42,6 +136,11 @@ pub fn render(app: &mut App, frame: &mut Frame) {
     let overlay_area = app.calculate_overlay_area();
     if let Some(scroll) = &mut app.help_scroll {
         render_help_overlay(frame, overlay_area, scroll, help::HELP_CONTENT);
+        app.mouse
+            .dialog(overlay_area, HELP_TITLE, "h:閉じる", KeyCode::Char('h'));
+    }
+    if let Some(pointer) = app.mouse.pointer.filter(|p| frame.area().contains(*p)) {
+        highlight_hover(app, frame, pointer);
     }
 }
 
@@ -74,6 +173,22 @@ fn render_training_view(app: &mut App, frame: &mut Frame) {
 
     if app.show_evaluation_overlay {
         render_evaluation_overlay(app, frame);
+        let row = app.calculate_overlay_area().inner(Margin::new(1, 0));
+        app.mouse.shortcuts.clear();
+        app.mouse.label(
+            row,
+            EVALUATION_TITLE,
+            "e:閉じる",
+            Shortcut::Key(KeyCode::Char('e')),
+        );
+        if app.pending_evaluation.is_none() {
+            app.mouse.label(
+                row,
+                EVALUATION_TITLE,
+                "n:次の問題",
+                Shortcut::Key(KeyCode::Char('n')),
+            );
+        }
     }
 }
 
@@ -141,8 +256,19 @@ fn wrap_lines_to_cells<'a>(
     lines
 }
 
-fn render_summary_input(app: &App, frame: &mut Frame, area: Rect) {
+fn render_summary_input(app: &mut App, frame: &mut Frame, area: Rect) {
     let title = "要約 (i:入力 | Esc:戻る | Ctrl+S:送信)";
+
+    let row = area.inner(Margin::new(1, 0));
+    if app.view_mode == ViewMode::Editing {
+        app.mouse
+            .label(row, title, "Esc:戻る", Shortcut::Key(KeyCode::Esc));
+        app.mouse
+            .label(row, title, "Ctrl+S:送信", Shortcut::ControlS);
+    } else if app.original_text.is_some() && app.pending_evaluation.is_none() {
+        app.mouse
+            .label(row, title, "i:入力", Shortcut::Key(KeyCode::Char('i')));
+    }
 
     let border_style = if app.view_mode == ViewMode::Editing {
         Style::default().fg(Color::Cyan)
@@ -238,7 +364,7 @@ fn render_evaluation_overlay(app: &App, frame: &mut Frame) {
     };
 
     let block = Block::default()
-        .title(" 読解結果 (e:閉じる | Shift+↑/↓ or Shift+j/k:スクロール | n:次の問題) ")
+        .title(EVALUATION_TITLE)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color))
         .style(Style::default().bg(Color::Black));
@@ -255,31 +381,71 @@ fn render_evaluation_overlay(app: &App, frame: &mut Frame) {
     frame.render_widget(paragraph, inner_area);
 }
 
-fn render_status_bar(app: &App, frame: &mut Frame, area: Rect) {
+fn render_status_bar(app: &mut App, frame: &mut Frame, area: Rect) {
     let block = Block::default().borders(Borders::TOP);
-    let status_message = &app.status_message;
-    let settings_hint = if matches!(
-        app.view_mode,
-        ViewMode::Menu | ViewMode::Normal | ViewMode::Editing
-    ) {
-        " | s:設定"
-    } else {
-        ""
-    };
-    let status_text = format!(" {status_message} | r:レポート | h:ヘルプ{settings_hint} | q:終了 ");
-    let mut lines = vec![Line::from(status_text)];
-    if let Some(error) = &app.stats_load_error {
-        lines.push(Line::from(error.as_str()).style(Style::default().fg(Color::Yellow)));
-    } else if app.pending_evaluation.is_some() {
-        lines.push(
-            Line::from("成績は未保存です。Ctrl+S で保存を再試行します。")
-                .style(Style::default().fg(Color::Yellow)),
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let mut right = inner.right().saturating_sub(1);
+    let mut link = |label: &str, key| {
+        let x = right.saturating_sub(cells(label));
+        let target = Rect::new(x, inner.y, right - x, 1).intersection(inner);
+        if target.width == cells(label) && target.height > 0 {
+            frame.render_widget(label, target);
+            app.mouse
+                .shortcuts
+                .push((target, Shortcut::Key(KeyCode::Char(key))));
+        }
+        right = x.saturating_sub(3);
+        frame.render_widget(
+            " | ",
+            Rect::new(right, inner.y, x - right, 1).intersection(inner),
         );
+    };
+    link("q:終了", 'q');
+    if app.view_mode != ViewMode::Report {
+        link("s:設定", 's');
     }
-    let paragraph = Paragraph::new(lines)
-        .alignment(Alignment::Right)
-        .block(block);
-    frame.render_widget(paragraph, area);
+    link("h:ヘルプ", 'h');
+    if app.view_mode == ViewMode::Report {
+        link("r:閉じる", 'r');
+    } else {
+        link("r:レポート", 'r');
+    }
+    if app.view_mode == ViewMode::Normal {
+        if !app.evaluation_text.lines.is_empty() {
+            link("e:結果", 'e');
+        }
+        if app.generation_error.is_some() {
+            link("n:再試行", 'n');
+        }
+    }
+    let message = Rect::new(inner.x, inner.y, right.saturating_sub(inner.x), 1).intersection(inner);
+    frame.render_widget(
+        Line::raw(app.status_message.as_str()).right_aligned(),
+        message,
+    );
+
+    let warning = if let Some(error) = &app.stats_load_error {
+        error.as_str()
+    } else if app.pending_evaluation.is_some() {
+        "成績は未保存です。Ctrl+S で保存を再試行します。"
+    } else {
+        return;
+    };
+    let row = Rect::new(
+        inner.right().saturating_sub(cells(warning)),
+        inner.y.saturating_add(1),
+        cells(warning),
+        1,
+    )
+    .intersection(inner);
+    if app.pending_evaluation.is_some()
+        && app.stats_load_error.is_none()
+        && app.view_mode == ViewMode::Normal
+    {
+        app.mouse.label(row, warning, "Ctrl+S", Shortcut::ControlS);
+    }
+    frame.render_widget(warning.yellow(), row);
 }
 
 fn render_report_view(app: &mut App, frame: &mut Frame) {
@@ -296,11 +462,18 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
         return;
     };
     render_header(app, frame, *header_area);
+    app.mouse.label(
+        *body_area,
+        reports::REPORT_TITLE,
+        "r:閉じる",
+        Shortcut::Key(KeyCode::Char('r')),
+    );
     app.report_character_buttons = reports::render_unified_report(
         frame,
         *body_area,
         &app.stats,
         &mut reports::ReportState {
+            panels: &mut app.mouse.report_panels,
             cells: &mut app.heatmap_cells,
             daily: &mut app.report_scroll,
             weekly: &mut app.weekly_report_scroll,
@@ -319,8 +492,10 @@ fn render_report_view(app: &mut App, frame: &mut Frame) {
     if let Some(history) = &mut app.feedback_history {
         let lines = feedback_lines(&app.stats.results, history.date);
         let title = format!("{} 指摘の履歴 (↑/↓・j/k | Esc:閉じる)", history.date);
+        app.mouse.dialog(area, &title, "Esc:閉じる", KeyCode::Esc);
         render_scrollable_overlay(frame, area, &mut history.scroll, &title, lines);
     } else if let Some(choice) = app.report_reset_choice {
+        app.mouse.shortcuts.clear();
         render_report_reset_dialog(frame, choice);
     }
 }
@@ -419,7 +594,7 @@ fn render_reset_button(frame: &mut Frame, area: Rect, label: &str, focused: bool
     frame.render_widget(Line::styled(label, style), area);
 }
 
-fn render_menu_view(app: &App, frame: &mut Frame) {
+fn render_menu_view(app: &mut App, frame: &mut Frame) {
     let layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -477,6 +652,24 @@ fn render_menu_view(app: &App, frame: &mut Frame) {
 
     let menu_lines = build_menu_lines(app.selected_menu_item, app.diagnosis_mode);
 
+    let inner = block.inner(*menu_area);
+    for (index, line) in menu_lines
+        .iter()
+        .skip(1)
+        .take(MENU_OPTIONS.len() + 1)
+        .enumerate()
+    {
+        let width = u16::try_from(line.width())
+            .unwrap_or(u16::MAX)
+            .min(inner.width);
+        let x = inner.x + inner.width / 2 - width / 2;
+        let y = inner
+            .y
+            .saturating_add(u16::try_from(index + 1).unwrap_or(u16::MAX));
+        let target = Rect::new(x, y, width, 1).intersection(inner);
+        app.mouse.shortcuts.push((target, Shortcut::Menu(index)));
+    }
+
     let paragraph = Paragraph::new(menu_lines)
         .block(block)
         .alignment(Alignment::Center)
@@ -489,14 +682,25 @@ fn render_menu_view(app: &App, frame: &mut Frame) {
             .area()
             .centered(Constraint::Length(62), Constraint::Length(6));
         prepare_overlay(frame, area);
-        let message = format!(
-            "環境変数 {names} が未設定です。\n設定してから再起動してください。\n\nEnter / Esc で閉じる"
-        );
-        let dialog = Paragraph::new(message)
-            .alignment(Alignment::Center)
-            .block(Block::bordered().title(" 警告: API キーがありません "));
-        frame.render_widget(dialog, area);
+        render_key_warning(app, frame, area, names);
     }
+}
+
+fn render_key_warning(app: &mut App, frame: &mut Frame, area: Rect, names: &str) {
+    app.mouse.shortcuts.clear();
+    let label = "Enter / Esc で閉じる";
+    let inner = area.inner(Margin::new(1, 1));
+    let x = inner.x + (inner.width / 2).saturating_sub(cells(label) / 2);
+    let target = Rect::new(x, inner.y.saturating_add(3), cells(label), 1).intersection(inner);
+    app.mouse
+        .shortcuts
+        .push((target, Shortcut::Key(KeyCode::Esc)));
+    let message =
+        format!("環境変数 {names} が未設定です。\n設定してから再起動してください。\n\n{label}");
+    let dialog = Paragraph::new(message)
+        .alignment(Alignment::Center)
+        .block(Block::bordered().title(" 警告: API キーがありません "));
+    frame.render_widget(dialog, area);
 }
 
 fn render_settings_view(app: &mut App, frame: &mut Frame) {
@@ -660,7 +864,7 @@ fn render_help_overlay(frame: &mut Frame, area: Rect, scroll: &mut u16, help_con
         frame,
         area,
         scroll,
-        "ヘルプ (↑/↓ or j/k:スクロール | h:閉じる)",
+        HELP_TITLE,
         help::styled_lines(help_content),
     );
 }

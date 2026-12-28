@@ -22,30 +22,18 @@ pub fn init() -> io::Result<Tui> {
         )));
     }
 
-    let restore_guard = DropGuard::new(false, restore_on_drop);
-    execute!(stdout(), EnterAlternateScreen)?;
+    let restore_guard = DropGuard::new((), restore_on_drop);
+    execute!(stdout(), EnterAlternateScreen, EnableMouseCapture)?;
     enable_raw_mode()?;
     let terminal = Terminal::new(CrosstermBackend::new(stdout()))?;
     DropGuard::dismiss(restore_guard);
     Ok(terminal)
 }
 
-pub fn set_mouse_capture(enabled: bool) -> io::Result<()> {
-    if enabled {
-        execute!(stdout(), EnableMouseCapture)
-    } else {
-        execute!(stdout(), DisableMouseCapture)
-    }
-}
-
-pub fn restore(mouse_capture: bool) -> io::Result<()> {
+pub fn restore() -> io::Result<()> {
     restore_terminal(
         || {
-            let mouse = if mouse_capture {
-                set_mouse_capture(false)
-            } else {
-                Ok(())
-            };
+            let mouse = execute!(stdout(), DisableMouseCapture);
             let screen = execute!(stdout(), LeaveAlternateScreen);
             mouse.and(screen)
         },
@@ -53,8 +41,8 @@ pub fn restore(mouse_capture: bool) -> io::Result<()> {
     )
 }
 
-pub fn restore_on_drop(mouse_capture: bool) {
-    if let Err(error) = restore(mouse_capture) {
+pub fn restore_on_drop((): ()) {
+    if let Err(error) = restore() {
         // A failed error report must not cause another panic during unwinding.
         let _ = writeln!(io::stderr(), "ターミナルの復元に失敗しました: {error}");
     }

@@ -58,19 +58,9 @@ async fn main() -> Result<(), AppError> {
         }
     }
     let mut tui = tui::init()?;
-    let mut restore_guard = DropGuard::new(false, tui::restore_on_drop);
+    let restore_guard = DropGuard::new((), tui::restore_on_drop);
 
     while !app.should_quit {
-        let capture_mouse = matches!(
-            app.view_mode,
-            app::ViewMode::Report | app::ViewMode::Settings
-        );
-        if capture_mouse != *restore_guard {
-            // Restore mouse capture even if changing the terminal mode fails partway through.
-            *restore_guard = true;
-            tui::set_mouse_capture(capture_mouse)?;
-            *restore_guard = capture_mouse;
-        }
         tui.draw(|frame| ui::render(&mut app, frame))?;
 
         if let Some(action) = events::handle_events(&mut app)? {
@@ -87,7 +77,8 @@ async fn main() -> Result<(), AppError> {
         }
     }
 
-    tui::restore(DropGuard::dismiss(restore_guard))?;
+    DropGuard::dismiss(restore_guard);
+    tui::restore()?;
     Ok(())
 }
 
