@@ -78,7 +78,9 @@ pub fn generate_text_prompt(categories: &[String], count: u16) -> Option<String>
         "{instruction}文章を数式は使わずに書いてください。\
          {count}文字は目安です。文字数よりも正確さと意味の通る自然な日本語を優先してください。\
          確立した事実だけを扱い、出来事、固有名詞、数値、引用を捏造しないでください。\
-         無理な比喩や水増しを避け、説明が完結したら短くても構いません。本文だけを出力してください。"
+         無理な比喩や水増しを避け、説明が完結したら短くても構いません。\
+         出力前に下書きを読み直し、意味が通らない表現、事実誤認、論理の矛盾を修正してください。\
+         確かでない記述は省き、修正後の本文だけを出力してください。"
     );
     Some(prompt.repeat(2))
 }
@@ -106,6 +108,8 @@ mod tests {
                 assert!(first.contains(&format!("{count}文字は目安")));
                 assert!(first.contains("確立した事実"));
                 assert!(first.contains("無理な比喩や水増しを避け"));
+                assert!(first.contains("意味が通らない表現、事実誤認、論理の矛盾を修正"));
+                assert!(first.contains("修正後の本文だけを出力"));
             }
         }
         let prompt = generate_text_prompt(&["歴史", "医学"].map(str::to_owned), 400).unwrap();

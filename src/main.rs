@@ -7,7 +7,6 @@ mod evaluation;
 mod events;
 mod help;
 mod models;
-mod passage;
 mod reports;
 mod stats;
 mod stats_analysis;
@@ -131,21 +130,8 @@ async fn generate_text_for_training(app: &mut App) {
         app.apply_generation_error(&"設定でカテゴリを選択してください。");
         return;
     };
-    let model = &app.settings.model;
-    let text = match client.send_chat_request(model, &prompt).await {
-        Ok(text) => text,
-        Err(error) => {
-            app.apply_generation_error(&safe_api_error_message("Groq", &error));
-            return;
-        }
-    };
-    let review = passage::review_prompt(&text);
-    match client.send_chat_request(model, &review).await {
-        Ok(reply) => match passage::passes_review(&reply) {
-            Ok(true) => app.apply_generated_text(text),
-            Ok(false) => app.apply_generation_error(&"文章の意味または事実関係に疑いがあります。"),
-            Err(_) => app.apply_generation_error(&"Groq の検査結果を読み取れませんでした。"),
-        },
+    match client.send_chat_request(&app.settings.model, &prompt).await {
+        Ok(text) => app.apply_generated_text(text),
         Err(error) => app.apply_generation_error(&safe_api_error_message("Groq", &error)),
     }
 }

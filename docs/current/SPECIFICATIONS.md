@@ -18,13 +18,13 @@
 | ヘルプのビルド時変換、埋め込み、表示 | [build.rs](../../build.rs)、[help.rs](../../src/help.rs)、[ui.rs](../../src/ui.rs) のヘルプ描画テスト |
 | 最低対応 Rust バージョン、依存関係、整形、リント、依存検査 | [Cargo.toml](../../Cargo.toml)、[Cargo.lock](../../Cargo.lock)、[clippy.toml](../../clippy.toml)、[deny.toml](../../deny.toml)、[Makefile](../../Makefile)、[Check ワークフロー](../../.github/workflows/check.yml) |
 
-## 出題前の検査
+## 練習文の生成と自己校閲
 
 文字数より意味と事実の正確さを優先する。
-生成後に同じ Groq モデルで本文を 1 回検査する。
-JSON の `coherent` と `accurate` が両方とも `true` の場合だけ出題する。
-不合格、応答形式の異常、通信失敗の場合は本文を表示しない。
-利用者は `n` キーで再生成できる。
+出題ごとに Groq のチャット API を 1 回呼び出す。
+意味が通らない表現、事実誤認、論理の矛盾を修正し、本文だけを返すように指示する。
+通信に失敗した場合や本文が空の場合は出題しない。
+生成に失敗した場合は `n` キーで再試行できる。
 
 ## マウス操作
 
