@@ -16,7 +16,7 @@ mod ui;
 
 use crate::{
     api_client::ApiClient,
-    app::{App, SUMMARY_LINE_ENDING, SettingsError},
+    app::{App, SUMMARY_LINE_ENDING, SettingsError, ViewMode},
     error::AppError,
     evaluation::{
         JevEvaluation, Judgment, ParseEvaluationError, parse_improvements, parse_jev_response,
@@ -61,9 +61,10 @@ async fn main() -> Result<(), AppError> {
     let restore_guard = DropGuard::new((), tui::restore_on_drop);
 
     while !app.should_quit {
+        let redraw_at = (app.view_mode == ViewMode::Report).then(reports::next_buddy_frame);
         tui.draw(|frame| ui::render(&mut app, frame))?;
 
-        if let Some(action) = events::handle_events(&mut app)? {
+        if let Some(action) = events::handle_events(&mut app, redraw_at)? {
             match action {
                 AppAction::StartTraining => {
                     handle_start_training(&mut app, &mut tui).await?;

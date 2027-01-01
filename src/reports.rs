@@ -11,10 +11,12 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph},
 };
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 const DAILY_REPORT_MONTHS: i32 = 12;
 const WEEKS_TO_SHOW: usize = 8;
 const BUDDY_EXP_BAR_WIDTH: u32 = 10;
+const BUDDY_FRAME_MS: i64 = 500;
 const HEATMAP_CELL: &str = "■";
 const HEATMAP_REVIEW_COLOR: Color = Color::Cyan;
 const HEATMAP_EMPTY_CELL: &str = "□";
@@ -52,8 +54,14 @@ const BUDDY_LEVEL_3_B: &str = r"
 ミ> < ミ
  (    )∫";
 
+pub fn next_buddy_frame() -> Instant {
+    let now = Instant::now();
+    let elapsed = Timestamp::now().as_millisecond().rem_euclid(BUDDY_FRAME_MS);
+    now + Duration::from_millis((BUDDY_FRAME_MS - elapsed).unsigned_abs())
+}
+
 fn get_buddy_ascii(level: u32) -> &'static str {
-    let frame = (Timestamp::now().as_millisecond() / 500) % 2;
+    let frame = (Timestamp::now().as_millisecond() / BUDDY_FRAME_MS) % 2;
 
     let art = match (level, frame) {
         (1, 0) => BUDDY_LEVEL_1_A,

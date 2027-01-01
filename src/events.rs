@@ -10,9 +10,7 @@ use ratatui::{
     widgets::{Paragraph, Wrap},
 };
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
-use std::time::Duration;
-
-const EVENT_POLL_INTERVAL_MS: u64 = 100;
+use std::time::Instant;
 
 pub enum AppAction {
     Evaluate,
@@ -23,15 +21,20 @@ pub enum AppAction {
     ResetStats,
 }
 
-pub fn handle_events(app: &mut App) -> Result<Option<AppAction>, AppError> {
-    if event::poll(Duration::from_millis(EVENT_POLL_INTERVAL_MS))? {
-        return Ok(match event::read()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => handle_key_event(app, key),
-            Event::Mouse(mouse) => handle_mouse_event(app, mouse),
-            _ => None,
-        });
+pub fn handle_events(
+    app: &mut App,
+    redraw_at: Option<Instant>,
+) -> Result<Option<AppAction>, AppError> {
+    if let Some(deadline) = redraw_at
+        && !event::poll(deadline.saturating_duration_since(Instant::now()))?
+    {
+        return Ok(None);
     }
-    Ok(None)
+    Ok(match event::read()? {
+        Event::Key(key) if key.kind == KeyEventKind::Press => handle_key_event(app, key),
+        Event::Mouse(mouse) => handle_mouse_event(app, mouse),
+        _ => None,
+    })
 }
 
 fn handle_key_event(app: &mut App, key: event::KeyEvent) -> Option<AppAction> {
